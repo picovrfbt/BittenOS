@@ -57,6 +57,25 @@ class VoiceService : Service() {
             ctx.getSharedPreferences("voice", Context.MODE_PRIVATE).edit().putString("output", o.name).apply()
             if (_on.value) restart?.invoke()
         }
+        /** Boost in dB for the source that is playing: the phone's mic and the mask's are kept apart */
+        fun boostDb(ctx: Context, phone: Boolean) =
+            ctx.getSharedPreferences("voice", Context.MODE_PRIVATE).getFloat(if (phone) "boostPhone" else "boostMask", if (phone) 12f else 0f)
+        fun setBoostDb(ctx: Context, phone: Boolean, db: Float) {
+            ctx.getSharedPreferences("voice", Context.MODE_PRIVATE).edit().putFloat(if (phone) "boostPhone" else "boostMask", db).apply()
+            if (phone) VoiceFx.boostDbPhone = db else VoiceFx.boostDbMask = db     // live: no restart
+        }
+        fun clean(ctx: Context): VoiceFx.Clean =
+            ctx.getSharedPreferences("voice", Context.MODE_PRIVATE).getString("clean", null)
+                ?.let { n -> VoiceFx.Clean.entries.firstOrNull { it.name == n } } ?: VoiceFx.Clean.Light
+        fun setClean(ctx: Context, c: VoiceFx.Clean) {
+            ctx.getSharedPreferences("voice", Context.MODE_PRIVATE).edit().putString("clean", c.name).apply()
+            VoiceFx.clean = c
+        }
+        private fun loadFx(ctx: Context) {
+            VoiceFx.boostDbPhone = boostDb(ctx, true)
+            VoiceFx.boostDbMask = boostDb(ctx, false)
+            VoiceFx.clean = clean(ctx)
+        }
         private var restart: (() -> Unit)? = null
         private const val PHONE = "phone-mic"
     }
@@ -87,6 +106,7 @@ class VoiceService : Service() {
     }
 
     private fun follow(s: MaskLink.State) {
+        loadFx(this)
         if (phoneMic(this)) {
             // The mask doesn't matter here: start once and keep going whatever the WiFi does
             if (engine != null && engineHost == PHONE) return

@@ -12,6 +12,7 @@ import com.bittenos.app.Cfg
 import com.bittenos.app.MaskLink
 import com.bittenos.app.Pending
 import com.bittenos.app.VoiceEngine
+import com.bittenos.app.VoiceFx
 import com.bittenos.app.VoiceService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -29,6 +30,8 @@ fun VoiceScreen(link: MaskLink.State) {
     var smooth by remember { mutableIntStateOf(VoiceService.smoothingMs(ctx)) }
     var output by remember { mutableStateOf(VoiceService.output(ctx)) }
     var phoneMic by remember { mutableStateOf(VoiceService.phoneMic(ctx)) }
+    var boost by remember(phoneMic) { mutableFloatStateOf(VoiceService.boostDb(ctx, phoneMic)) }
+    var clean by remember { mutableStateOf(VoiceService.clean(ctx)) }
     fun micAllowed() = ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
         android.content.pm.PackageManager.PERMISSION_GRANTED
     var startAfterAsk by remember { mutableStateOf(false) }
@@ -98,7 +101,23 @@ fun VoiceScreen(link: MaskLink.State) {
                 if (v.dryOuts > 0 || v.lostPackets > 0) Hint("Crackles ${v.dryOuts} · packets lost ${v.lostPackets}")
             }
         }
-        Panel("02", "Output") {
+        Panel("02", "Boost & clean-up", titleColor = Hud.Cyan) {
+            LabVal(if (phoneMic) "Boost · phone mic" else "Boost · mask's mic", if (boost < 0.5f) "OFF" else "+${boost.toInt()} dB", Hud.Cyan)
+            HudSlider(boost, { boost = Math.round(it).toFloat(); VoiceService.setBoostDb(ctx, phoneMic, boost) },
+                0f..VoiceFx.MAX_BOOST_DB, color = Hud.Cyan)
+            Hint(if (phoneMic) "Phone mics come in quiet. Turn this up until the level bar moves well when you talk."
+                 else "Added on this phone, after the mask's own gain below. A limiter stops it clipping however far it goes.",
+                Modifier.padding(bottom = 10.dp))
+            Caps("Clean-up"); Gap(4)
+            Seg(VoiceFx.Clean.entries.map { it to it.label }, clean, { clean = it; VoiceService.setClean(ctx, it) })
+            Hint(when (clean) {
+                VoiceFx.Clean.Off -> "Raw: exactly what the mic hears."
+                VoiceFx.Clean.Light -> "Cuts rumble and hum, and turns steady background down a little between words."
+                VoiceFx.Clean.Strong -> "Cuts harder: background drops right away between words" +
+                    if (phoneMic) ", plus the phone's own noise suppressor." else "."
+            } + " Adds no delay.", Modifier.padding(top = 8.dp))
+        }
+        Panel("03", "Output") {
             Seg(VoiceEngine.Output.entries.map { it to if (it == VoiceEngine.Output.Aux) "Aux cable" else "Bluetooth" }, output,
                 { output = it; VoiceService.setOutput(ctx, it) })
             Hint(if (output == VoiceEngine.Output.Aux) "The quickest way out: no radio between the phone and the speaker."
@@ -106,11 +125,11 @@ fun VoiceScreen(link: MaskLink.State) {
                 Modifier.padding(top = 8.dp))
             Hint("The soundboard plays through the same output.", Modifier.padding(top = 4.dp))
         }
-        Panel("03", "Smoothing") {
+        Panel("04", "Smoothing") {
             Seg(listOf(20 to "Least", 40 to "Normal", 80 to "Most"), smooth, { smooth = it; VoiceService.setSmoothingMs(ctx, it) })
             Hint("Audio held back to ride over WiFi hiccups. Less is quicker but crackles sooner.", Modifier.padding(top = 8.dp))
         }
-        Panel("04", "Voice gain") {
+        Panel("05", "Voice gain") {
             LabVal("Set on the mask", "${gain.toInt()}%" + if (conn == null && queuedGain != null) " · WAITING" else "", Hud.Cyan)
             HudSlider(gain, { gain = (Math.round(it / 25f) * 25f) }, 25f..4000f, color = Hud.Cyan, onDone = {
                 if (conn != null) scope.launch { MaskLink.micStream(gain.toInt()) }
@@ -118,7 +137,7 @@ fun VoiceScreen(link: MaskLink.State) {
             })
             Hint("Turn it up until speech is clear, then use the phone's volume. Point the speaker away from your head.")
         }
-        Panel("05", "Mouth mic", trailing = { LinkBtn("Set up ›", { Nav.go("mic") }) }) {
+        Panel("06", "Mouth mic", trailing = { LinkBtn("Set up ›", { Nav.go("mic") }) }) {
             Note("The mouth moving with your voice: on/off, the meter, the quiet and loud levels.")
         }
     }

@@ -9,6 +9,7 @@ import android.media.AudioTimestamp
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.NoiseSuppressor
 import android.net.Network
 import android.os.Build
 import android.os.Process
@@ -106,6 +107,8 @@ class VoiceEngine(
     @Volatile private var lost = 0L
     @Volatile private var late = 0L
     @Volatile private var micFailed = false
+    /** Boost and clean-up, on the one thread that writes the ring */
+    private val fx = VoiceFx(IN_RATE, phoneMic)
     private var socket: DatagramSocket? = null
     private val threads = mutableListOf<Thread>()
 
@@ -159,6 +162,7 @@ class VoiceEngine(
             val seq = (buf[2].toInt() and 0xFF) or ((buf[3].toInt() and 0xFF) shl 8)
             val samples = (n - 4) / 2
             lastRx = System.nanoTime()
+            fx.refresh()
             var w = writePos
             if (w < 0 || expected < 0) { w = 0; expected = seq }
             val ahead = (seq - expected) and 0xFFFF
@@ -175,7 +179,7 @@ class VoiceEngine(
             for (k in 0 until samples) {
                 val lo = buf[4 + 2 * k].toInt() and 0xFF
                 val hi = buf[5 + 2 * k].toInt()
-                ring[((w + k) and (ringSize - 1).toLong()).toInt()] = ((hi shl 8) or lo).toShort() / 32768f
+                ring[((w + k) and (ringSize - 1).toLong()).toInt()] = fx.process(((hi shl 8) or lo).toShort() / 32768f)
             }
             writePos = w + samples      // published last, so the audio thread never reads ahead of it
             expected = (seq + 1) and 0xFFFF
@@ -193,6 +197,10 @@ class VoiceEngine(
         } catch (e: Exception) { micFailed = true; return }
         if (rec.state != AudioRecord.STATE_INITIALIZED) { rec.release(); micFailed = true; return }
         try { rec.startRecording() } catch (e: Exception) { rec.release(); micFailed = true; return }
+        // The phone's own noise suppressor, on top of ours at Strong. It works on whole blocks the
+        // way ours can't, so it removes more, but it is the phone's, so how much it adds varies.
+        val ns = try { if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId) else null } catch (e: Exception) { null }
+        var nsOn: Boolean? = null
         val b = ShortArray(CHUNK)
         val mask = (ringSize - 1).toLong()
         var w = 0L
@@ -200,13 +208,17 @@ class VoiceEngine(
             while (running) {
                 val n = rec.read(b, 0, CHUNK)
                 if (n <= 0) { if (n < 0) { micFailed = true; return }; continue }
-                for (k in 0 until n) ring[((w + k) and mask).toInt()] = b[k] / 32768f
+                fx.refresh()
+                val wantNs = VoiceFx.clean == VoiceFx.Clean.Strong
+                if (ns != null && nsOn != wantNs) { try { ns.enabled = wantNs } catch (e: Exception) {}; nsOn = wantNs }
+                for (k in 0 until n) ring[((w + k) and mask).toInt()] = fx.process(b[k] / 32768f)
                 w += n
                 writePos = w
                 lastRx = System.nanoTime()
             }
         } finally {
             try { rec.stop() } catch (e: Exception) {}
+            try { ns?.release() } catch (e: Exception) {}
             rec.release()
         }
     }
