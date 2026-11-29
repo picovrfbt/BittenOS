@@ -173,6 +173,8 @@ class VirtualBoard:
         self.slot_on = False           # /slots: likewise, a pretend spin the page can follow
         self.slot_outcome = -1
         self.slot_until = 0.0
+        self.slot_table = False
+        self.slot_rest_until = 0.0
         self.log_lines = []
         self.log('[I] Virtual board started, showing default.json')
 
@@ -761,26 +763,38 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == '/slots':  # the slot machine on the maw, stubbed the same way the dino is:
             # a real spin takes a few seconds and lands on triple sevens one time in three.
-            if board.slot_on and time.time() >= board.slot_until:
-                board.slot_on = False
+            # table=1 is boop to spin: it stays up, waiting (outcome -2), and go=1 stands in for a boop.
+            now = time.time()
+            if board.slot_on and board.slot_outcome == -1 and now >= board.slot_until:
+                board.slot_outcome = 1 if random.randrange(3) == 0 else 0
                 if board.slot_outcome == 1:
                     cfg['slotWins'] = int(cfg.get('slotWins') or 0) + 1
                 board.save_config()
                 board.log('[I] Slots: %s' % ('won' if board.slot_outcome == 1 else 'lost'))
-            if 'go' in q and not board.slot_on:
+                board.slot_rest_until = now + 1.5
+            if board.slot_on and not board.slot_table and board.slot_outcome >= 0 and now >= board.slot_rest_until:
+                board.slot_on = False
+            if 'table' in q:
+                if q['table'][0] == '1' and not board.slot_on:
+                    board.slot_on = board.slot_table = True
+                    board.slot_outcome = -2
+                    board.log('[I] Slots: boop to spin')
+                elif q['table'][0] != '1' and board.slot_table:
+                    board.slot_on = board.slot_table = False
+                    board.log('[I] Slots: taken down')
+            elif 'go' in q and (not board.slot_on or (board.slot_table and board.slot_outcome != -1)):
                 board.slot_on = True
                 board.slot_outcome = -1
-                board.slot_until = time.time() + 3.0
+                board.slot_until = now + 2.4
                 cfg['slotSpins'] = int(cfg.get('slotSpins') or 0) + 1
                 board.save_config()
                 board.log('[I] Slots: spinning')
             elif 'stop' in q and board.slot_on:
-                board.slot_on = False
+                board.slot_on = board.slot_table = False
                 board.log('[I] Slots: stopped')
-            if board.slot_on and board.slot_outcome < 0 and time.time() > board.slot_until - 0.6:
-                board.slot_outcome = 1 if random.randrange(3) == 0 else 0
             return self.reply(200, json.dumps({
                 'on': board.slot_on,
+                'table': board.slot_table,
                 'outcome': board.slot_outcome,
                 'wins': int(cfg.get('slotWins') or 0),
                 'spins': int(cfg.get('slotSpins') or 0),
