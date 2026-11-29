@@ -257,7 +257,7 @@ fun CfgSlider(key: String, title: String, min: Float, max: Float, step: Float, f
 val BTN_ACTIONS = listOf(
     "none" to "Nothing", "nextFace" to "Next face", "prevFace" to "Previous face", "displays" to "Displays on/off",
     "sleep" to "Sleep / wake", "face" to "A chosen face", "phrase" to "A quick phrase", "sound" to "A sound (this phone)",
-    "screen" to "Next screen page", "slots" to "Slot machine", "dino" to "Dino game", "boot" to "Boot sequence",
+    "screen" to "Next screen page", "slots" to "Slot machine", "slotTable" to "Boop to spin (on/off)", "dino" to "Dino game", "boot" to "Boot sequence",
     "shutdown" to "Fake low battery")
 
 fun phraseOptions(): List<Pair<Int, String>> = (0 until 6).map { i ->

@@ -179,11 +179,23 @@ fun SystemScreen() {
             if (s.has("i2c")) Hint("I2C: " + s.optString("i2c"))
         }
         Panel("02", "Easter eggs", titleColor = Hud.Pink) {
-            SetRow("Slot machine", slots?.let { if (it.optInt("spins") > 0) (if (it.optInt("outcome") == 1) "Triple sevens! " else "") +
-                "Won ${it.optInt("wins")} of ${it.optInt("spins")}" else null }, top = false) {
-                HudButton(if (slots?.optBoolean("on") == true) "Stop" else "Spin",
-                    { scope.launch { slots = MaskLink.json("/slots?" + if (slots?.optBoolean("on") == true) "stop=1" else "go=1") } },
+            val table = slots?.optBoolean("table") == true
+            SetRow("Slot machine", slots?.let {
+                when {
+                    it.optBoolean("on") && it.optInt("outcome") == -1 -> "Spinning…"
+                    it.optBoolean("on") && it.optInt("outcome") == -2 -> "Waiting for a boop"
+                    it.optInt("spins") > 0 -> (if (it.optBoolean("on") && it.optInt("outcome") == 1) "Triple sevens! " else "") +
+                        "Won ${it.optInt("wins")} of ${it.optInt("spins")}"
+                    else -> null
+                } }, top = false) {
+                HudButton(if (slots?.optBoolean("on") == true && !table) "Stop" else "Spin",
+                    { scope.launch { slots = MaskLink.json("/slots?" + if (slots?.optBoolean("on") == true && !table) "stop=1" else "go=1") } },
                     kind = BtnKind.Pink, enabled = on, height = 38.dp)
+            }
+            SetRow("Boop to spin", "Leaves the machine up, reels still. Every boop spins it") {
+                HudButton(if (table) "Take down" else "Put up",
+                    { scope.launch { slots = MaskLink.json("/slots?table=" + if (table) "0" else "1") } },
+                    kind = if (table) BtnKind.Fill else BtnKind.Pink, enabled = on, height = 38.dp)
             }
             SetRow("Dino game", dino?.let { "Score ${it.optInt("score")}" + if (it.optInt("best") > 0) " · best ${it.optInt("best")}" else "" }) {
                 if (dino?.optBoolean("on") == true) HudButton("Jump", { scope.launch { dino = MaskLink.json("/dino?jump=1") } },

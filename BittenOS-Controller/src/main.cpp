@@ -517,6 +517,11 @@ int dinoScore = 0;
 //Slot machine easter egg: same reason, /slots and the button both sit above the machine itself
 bool slotActive = false;
 volatile bool slotStartReq = false, slotStopReq = false;
+//Boop to spin: the machine stays up on the maw with its reels still, and every boop pulls the
+//lever. It stays until it is switched off, so the wearer can leave it out like a game at a table.
+bool slotTable = false;
+volatile int8_t slotTableReq = -1;       //from /slots and the button: 1 put it up, 0 take it down
+volatile bool slotSpinReq = false;       //a boop, or a press, while the table is up
 //The fake low-battery death. Owns the panels like the games do; the strip reads deathRed() for the
 //red pulse, and is declared here because stripRender() is written above where the death lives.
 bool deathActive = false;
@@ -526,7 +531,7 @@ bool deathHeldDrawn = false;         //the one dark frame has been pushed, so st
 String deathBackTo;
 float deathRed();
 void deathEnd();
-int8_t slotOutcome = -1;            //-1 still spinning, 0 no luck, 1 triple sevens
+int8_t slotOutcome = -1;            //-2 waiting for a first boop, -1 still spinning, 0 no luck, 1 triple sevens
 uint8_t slotPos[3] = {0, 0, 0};     //where each reel sits, in pixels down its loop of symbols
 //A rapid burst of presses starts an easter egg. The face to come back to is remembered from the
 //first press of the burst, not the last, so the faces the burst flicked through are undone too.
@@ -2377,10 +2382,12 @@ void startWiFiWeb() {
 
   server.on("/slots", HTTP_GET, [](AsyncWebServerRequest *request){ //the slot machine on the maw
     if(visorType != "MAX72XX") { request->send(200, "text/plain", F("Only MAX7219 panels")); return; }
-    if(request->hasParam("go")) slotStartReq = true;
+    if(request->hasParam("table")) slotTableReq = request->getParam("table")->value() == "1" ? 1 : 0;
+    else if(request->hasParam("go")) { if(slotTable) slotSpinReq = true; else slotStartReq = true; }
     else if(request->hasParam("stop")) slotStopReq = true;
     JsonDocument d;                         //the page follows along while the reels spin
-    d["on"] = slotActive;
+    d["on"] = slotActive || slotTableReq == 1;     //so a page that just put the table up keeps watching
+    d["table"] = slotTable || slotTableReq == 1;   //boop to spin is up, or about to be   //boop to spin is up, or about to be
     d["outcome"] = slotOutcome;             //-1 spinning, 0 no luck, 1 triple sevens
     d["wins"] = cfg.slotWins;
     d["spins"] = cfg.slotSpins;
@@ -2591,7 +2598,11 @@ void showPhrase(int slot) {
 void doButtonAction(const String &action, const String &face, int phraseSlot) {
   if(dinoActive) { dinoJumpReq = true; return; }   //while a game runs the button jumps, whatever it is set to
   if(deathActive) { deathEnd(); return; }          //a press brings it straight back
-  if(slotActive) return;                           //the reels spin on their own: nothing to press
+  if(slotActive) {                                 //the reels spin on their own: nothing to press,
+    if(action == "slotTable") slotTableReq = 0;    //except the switch that put the table up
+    else if(slotTable) slotSpinReq = true;         //and at the table any press pulls the lever too
+    return;
+  }
   if(action == "none" || action == "") return;
   if(action == "nextFace" || action == "prevFace") {
     xSemaphoreTake(animQueueMutex, portMAX_DELAY);   //the web task may be rebuilding the list
@@ -2674,6 +2685,11 @@ void doButtonAction(const String &action, const String &face, int phraseSlot) {
   if(action == "slots") {                  //the slot machine on the maw
     slotStartReq = true;
     logPrint(F("[I] Button: slot machine"));
+    return;
+  }
+  if(action == "slotTable") {              //the slot machine left out, spun by boops
+    slotTableReq = 1;
+    logPrint(F("[I] Button: boop to spin"));
     return;
   }
   if(action == "dino") {                   //the dino game; once it runs, any button jumps
@@ -2918,7 +2934,7 @@ void dinoEnd() {
 }
 
 void dinoStep() {
-  if(dinoStartReq) { dinoStartReq = false; if(!dinoActive) dinoStart(); }
+  if(dinoStartReq) { dinoStartReq = false; if(!dinoActive && !slotActive) dinoStart(); }
   if(dinoStopReq)  { dinoStopReq = false; if(dinoActive) dinoEnd(); }
   if(!dinoActive) { dinoJumpReq = false; return; }
   if(dinoJumpReq) {                                             //only from the ground, no mid-air hops
@@ -3047,7 +3063,8 @@ static void slotScreen() {
     if(x < 0 || x > 127 || y < 0 || y > 63) return;
     screenBuf[(y >> 3) * 128 + x] |= (uint8_t)(1 << (y & 7));
   };
-  String cap = (slotOutcome < 0) ? F("SPINNING") : (slotOutcome == 1 ? F("TRIPLE SEVENS!") : F("NO LUCK"));
+  String cap = (slotOutcome == -2) ? F("BOOP TO SPIN") : (slotOutcome < 0) ? F("SPINNING") :
+               (slotOutcome == 1 ? F("TRIPLE SEVENS!") : F("NO LUCK"));
   screenDrawText(screenBuf, cap, (128 - screenTextWidth(cap, 1)) / 2, 2, 1);
   bool dark = slotBlinkOff();
   for(int reel = 0; reel < 3; reel++) {
@@ -3067,23 +3084,16 @@ static void slotScreen() {
       }
     }
   }
-  if(slotOutcome >= 0) {
-    String tally = "won " + String(cfg.slotWins + (slotOutcome == 1 ? 1 : 0)) +
-                   " of " + String(cfg.slotSpins);
+  if(slotOutcome >= 0 || (slotOutcome == -2 && cfg.slotSpins > 0)) {
+    String tally = "won " + String(cfg.slotWins) + " of " + String(cfg.slotSpins);
     screenDrawText(screenBuf, tally, (128 - screenTextWidth(tally, 1)) / 2, 52, 1);
   }
   oled.blit(screenBuf);
   screenPrevValid = false;                 //the layout has to redraw from scratch afterwards
 }
 
-//backTo is the face to return to, which for a button burst is the one from before the burst
-void slotStart(const String &backTo) {
-  if(visorType != "MAX72XX" || !visorNow || numOfSegm == 0) return;
-  for(int t = 0; t < 2; t++)
-    for(int k = 0; k < 4; k++)
-      if(mawStrips[t].panel[k] >= numOfSegm) return;           //not this mask's layout
-  slotBackTo = (backTo != "") ? backTo : baseFace();
-  slotActive = true;
+//Pulls the lever: picks where the reels will land and sets them going
+static void slotSpin() {
   slotOutcome = -1;
   slotDoneAt = 0;
   //One spin in three is the jackpot. The rest are drawn so they cannot accidentally be three
@@ -3100,7 +3110,7 @@ void slotStart(const String &backTo) {
   }
   unsigned long now = millis();
   for(int r = 0; r < 3; r++) {
-    slotPos[r] = (uint8_t)random(0, SLOT_SPAN);
+    if(!slotTable) slotPos[r] = (uint8_t)random(0, SLOT_SPAN);  //at the table they start from where they rest
     slotPace[r] = 16;
     slotNextAt[r] = now;
     slotStopAt[r] = now + 400 + r * 250;   //the earliest each may begin winding down
@@ -3115,10 +3125,36 @@ void slotStart(const String &backTo) {
   logPrint(F("[I] Slots: spinning"));
 }
 
+//backTo is the face to return to, which for a button burst is the one from before the burst.
+//table leaves the machine up with its reels still, waiting for a boop, instead of spinning once.
+void slotStart(const String &backTo, bool table = false) {
+  if(visorType != "MAX72XX" || !visorNow || numOfSegm == 0) return;
+  for(int t = 0; t < 2; t++)
+    for(int k = 0; k < 4; k++)
+      if(mawStrips[t].panel[k] >= numOfSegm) return;           //not this mask's layout
+  slotBackTo = (backTo != "") ? backTo : baseFace();
+  slotActive = true;
+  slotTable = table;
+  if(!table) { slotSpin(); return; }
+  //Three symbols at rest to look at before anyone has played - anything but the jackpot, which
+  //would read as a win nobody earned.
+  do { for(int r = 0; r < 3; r++) slotTarget[r] = (uint8_t)random(0, SLOT_SYMS); }
+  while(slotTarget[0] == SLOT_SEVEN && slotTarget[1] == SLOT_SEVEN && slotTarget[2] == SLOT_SEVEN);
+  for(int r = 0; r < 3; r++) { slotPos[r] = slotTarget[r] * 8; slotStopped[r] = true; }
+  slotOutcome = -2;
+  slotDoneAt = 0;
+  slotSpinReq = false;                     //a boop from before the table was up doesn't count
+  slotRender();
+  slotScreen();
+  slotDrewAt = slotScreenAt = millis();
+  logPrint(F("[I] Slots: boop to spin"));
+}
+
 void slotEnd() {
   if(!slotActive) return;
   slotActive = false;
-  if(slotOutcome == 1) cfg.slotWins++;
+  slotTable = false;
+  slotSpinReq = false;
   cfg.save();                              //a spin is a deliberate act and rare, unlike a boop
   logPrint("[I] Slots: " + String(slotOutcome == 1 ? "won" : "lost") + ", " +
            String(cfg.slotWins) + " of " + String(cfg.slotSpins));
@@ -3129,10 +3165,27 @@ void slotEnd() {
 }
 
 void slotTick() {
-  if(slotStartReq) { slotStartReq = false; if(!slotActive && !dinoActive) slotStart(""); }
+  if(slotStartReq) { slotStartReq = false; if(!slotActive && !dinoActive && !deathActive) slotStart(""); }
+  if(slotTableReq >= 0) {
+    bool up = slotTableReq == 1;
+    slotTableReq = -1;
+    if(up && !slotActive && !dinoActive && !deathActive) slotStart("", true);
+    else if(!up && slotActive && slotTable) slotEnd();
+  }
   if(slotStopReq)  { slotStopReq = false; if(slotActive) slotEnd(); }
   if(!slotActive) return;
   unsigned long now = millis();
+  if(slotTable && slotSpinReq) {           //the lever, but only once the last spin has come to rest
+    slotSpinReq = false;
+    if(slotOutcome == -2 || slotDoneAt) slotSpin();
+  }
+  if(slotTable && slotOutcome != -1 && (slotOutcome == -2 || now - slotDoneAt > 2200)) {
+    //Resting at the table. Nothing moves, but something else could have drawn over the panels or
+    //the screen, so both are put back now and then rather than trusted to stay.
+    if(now - slotDrewAt >= 1000) { slotDrewAt = now; slotRender(); }
+    if(now - slotScreenAt >= 2000) { slotScreenAt = now; slotScreen(); }
+    return;
+  }
   bool moved = false;
   int resting = 0;
   for(int r = 0; r < 3; r++) {
@@ -3168,13 +3221,15 @@ void slotTick() {
     slotDoneAt = now;
     slotOutcome = (slotTarget[0] == SLOT_SEVEN && slotTarget[1] == SLOT_SEVEN &&
                    slotTarget[2] == SLOT_SEVEN) ? 1 : 0;
+    if(slotOutcome == 1) cfg.slotWins++;
+    if(slotTable) cfg.save();              //the table never ends on its own, so keep the tally now
     logPrint(slotOutcome == 1 ? F("[I] Slots: triple sevens") : F("[I] Slots: no luck"));
     moved = true;
   }
   if(slotDoneAt) {                         //a win blinks, so this has to keep drawing
     if(now - slotDrewAt >= SLOT_MAW_MS) { slotDrewAt = now; slotRender(); }
     if(now - slotScreenAt >= SLOT_SCREEN_MS) { slotScreenAt = now; slotScreen(); }
-    if(now - slotDoneAt > (unsigned long)(slotOutcome == 1 ? 2200 : 1300)) slotEnd();
+    if(!slotTable && now - slotDoneAt > (unsigned long)(slotOutcome == 1 ? 2200 : 1300)) slotEnd();
     return;
   }
   if(moved && now - slotDrewAt >= SLOT_MAW_MS) { slotDrewAt = now; slotRender(); }
@@ -3717,6 +3772,7 @@ void countBoop() { //the boop landed: count it, but don't show anything yet
   sassHead = (sassHead + 1) % SASS_HISTORY;
   if(sassFilled < SASS_HISTORY) sassFilled++;
   logPrint("[I] Boop #" + String(cfg.boopCount));
+  if(slotTable) slotSpinReq = true;  //boop to spin: the boop is the lever
 }
 
 //Enough boops inside the window to have earned a look. Clears the history when it fires, so a long
