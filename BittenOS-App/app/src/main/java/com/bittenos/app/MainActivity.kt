@@ -24,6 +24,8 @@ class MainActivity : ComponentActivity() {
         Cfg.init()
         Faces.init(this)
         Soundboard.init(this)
+        PhoneLink.init(this)
+        PhoneLink.start(this)       // for pairing from the app; the notification listener keeps it going after
         volumeControlStream = AudioManager.STREAM_MUSIC     // the volume buttons set the voice level
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {

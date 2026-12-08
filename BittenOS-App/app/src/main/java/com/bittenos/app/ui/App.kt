@@ -128,6 +128,7 @@ fun AppScreen() {
                         "update" -> UpdateScreen()
                         "rave" -> RaveScreen()
                         "sounds" -> SoundsScreen()
+                        "phone" -> PhoneScreen()
                         else -> HomeScreen(link)
                     }
                   }
@@ -488,6 +489,7 @@ private val MENU = listOf(
     Triple("lights", "Lights & screen", "Cheeks · auto-bright · status screen"),
     Triple("sensors", "Sensors & behaviour", "Boop · tilt · face changes · sleep · startup"),
     Triple("buttons", "Buttons & remote", "Presses · next face order · ESP-NOW remote"),
+    Triple("phone", "Phone alerts", "Your calls and texts on the inside screen"),
     Triple("system", "System & network", "Status · update · mask WiFi · this app"),
 )
 // Rave is the button at the top; the soundboard opens from home
