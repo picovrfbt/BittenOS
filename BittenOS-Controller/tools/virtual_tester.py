@@ -151,6 +151,11 @@ class VirtualBoard:
         self.wake_to = ''              # the face to return to when it wakes
         self.boop_at = 0.0             # when the last simulated boop happened, for the counter pop
         self.boop_until = 0.0          # a simulated paw is on the snout until then
+        # Pretend broken parts, for the health warnings: /__fault?part=mic&on=1. part -> when it broke
+        self.faults = {}
+        self.faults_warned = {}
+        self.health_seq = 0
+        self.health_events = []        # newest first: (time, text, bad)
         self.ambient = 180             # room light the pretend sensor sees, set from the dashboard
         self.measured = 180            # the reading auto-brightness last took
         self.measure_at = 0.0
@@ -322,11 +327,44 @@ def stats_dict():
         'display': board.display_on, 'sleeping': board.sleeping,
         'rave': board.rave_on, 'raveMode': board.rave_mode, 'raveMic': board.rave_mic,
         'anim': board.current, 'frame': 0, 'frames': frames,
+        'healthSeq': board.health_seq,
+        'healthBad': [p['id'] for p in health_dict()['parts'] if p['state'] == 'failed'],
         # A pretend remote, so the signal readout and the indicator can both be seen without one.
         # A press every eight seconds, cycling through the buttons and the three gestures, with the
         # strength wandering a little the way a real one does.
         **_fake_remote(),
     }
+
+
+HEALTH_PARTS = [('mic', 'Mic', 'is sending no sound at all'),
+                ('boop', 'Boop sensor', 'is not answering - check its wires'),
+                ('tilt', 'Tilt sensor', 'is frozen on one reading'),
+                ('screen', 'Inside screen', 'is not answering - check its wires')]
+
+
+def health_dict():
+    """The /health reply, shaped like the firmware's. A faked fault retries for 8 s, then fails."""
+    now = time.time()
+    parts = []
+    for pid, name, why in HEALTH_PARTS:
+        since = board.faults.get(pid)
+        state = 'ok' if since is None else ('failed' if now - since >= 8 else 'retrying')
+        parts.append({'id': pid, 'name': name, 'state': state, 'why': why if since is not None else '',
+                      'for': 0 if since is None else int(now - since),
+                      'retries': 0 if since is None else int((now - since) // 5)})
+    return {'seq': board.health_seq, 'uptime': int(now - START), 'parts': parts,
+            'events': [{'ago': int(now - t), 'text': x, 'bad': b} for t, x, b in board.health_events[:12]]}
+
+
+def health_tick():
+    """A faked fault that has lasted 8 s becomes a warning once, like healthSet() on the mask."""
+    now = time.time()
+    for pid, name, why in HEALTH_PARTS:
+        since = board.faults.get(pid)
+        if since is not None and now - since >= 8 and not board.faults_warned.get(pid):
+            board.faults_warned[pid] = True
+            board.health_seq += 1
+            board.health_events.insert(0, (now, name + ' ' + why, True))
 
 
 def _fake_remote():
@@ -632,7 +670,27 @@ class Handler(BaseHTTPRequestHandler):
             return self.redirect('/saved.html?main')
 
         if path == '/stats':   # system monitor: plausible numbers shaped like the firmware's reply
+            health_tick()
             return self.reply(200, json.dumps(stats_dict()), 'application/json')
+        if path == '/health':
+            health_tick()
+            return self.reply(200, json.dumps(health_dict()), 'application/json')
+        if path == '/__fault':   # tester only: break or mend a part, or fake a restart reason
+            if q.get('boot'):
+                text = {'brownout': 'Restarted because the power dipped: battery low or a cable loose',
+                        'crash': 'Restarted after a crash'}.get(q['boot'], 'Restarted after freezing')
+                board.health_seq += 1
+                board.health_events.insert(0, (time.time(), text, True))
+            elif q.get('part') in [h[0] for h in HEALTH_PARTS]:
+                pid = q['part']
+                name = [h[1] for h in HEALTH_PARTS if h[0] == pid][0]
+                if q.get('on') == '1':
+                    board.faults.setdefault(pid, time.time())
+                elif pid in board.faults:
+                    if board.faults_warned.pop(pid, False):
+                        board.health_events.insert(0, (time.time(), name + ' is working again', False))
+                    del board.faults[pid]
+            return self.reply(200, json.dumps(health_dict()), 'application/json')
 
         # ---- status screen ----
         # screen.html and screen_render.js are served from data/ like any other web file, the way

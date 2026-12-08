@@ -28,6 +28,18 @@
   }
   [hidden] { display:none !important; }
 
+  /* health: a part that has stopped working, or a restart worth knowing about */
+  .healthbar { max-width:760px; margin:10px auto 0; padding:0 16px; display:grid; gap:8px; }
+  .hrow { display:flex; align-items:flex-start; gap:10px; border-radius:12px; padding:10px 12px; font-size:14px;
+          border:1px solid rgba(255,107,107,.45); background:rgba(255,107,107,.12); }
+  .hrow.note { border-color:rgba(255,184,77,.45); background:rgba(255,184,77,.10); }
+  .hrow svg { flex:none; width:20px; height:20px; margin-top:1px; color:var(--bad); }
+  .hrow.note svg { color:var(--warn); }
+  .hrow b { display:block; }
+  .hrow small { color:var(--dim); }
+  .hrow .x { margin-left:auto; flex:none; border:0; background:none; color:var(--dim); font-size:20px; line-height:1;
+             padding:0 4px; cursor:pointer; }
+
   /* top bar */
   .topbar { position:sticky; top:0; z-index:10; background:rgba(11,15,23,.86); -webkit-backdrop-filter:blur(12px); backdrop-filter:blur(12px); border-bottom:1px solid var(--line); }
   .topbar-in { max-width:760px; margin:0 auto; padding:12px 16px; display:flex; align-items:center; gap:10px; }
@@ -345,6 +357,7 @@
     </div>
   </div>
 </header>
+<div class="healthbar" id="healthBar" role="alert" aria-live="polite" hidden></div>
 
 <main>
   <!-- ================= MASK ================= -->
@@ -1694,6 +1707,7 @@
       if (typeof s.rave === 'boolean') showRave(s.rave, s.rave ? s.raveMode : raveMode,
                                                 s.rave ? s.raveMic : raveMic);
       showStaStatus(s);
+      checkHealth(s);
       $('boopTotal').textContent = s.boops === undefined ? '—' : s.boops;
       if (currentView === 'settings') updateBoopMeter(s);
       if (currentView !== 'system') return;
@@ -2130,6 +2144,40 @@
   /* ---------- auto-brightness ---------- */
   const pointStepper = key => document.querySelector('.stepper[data-key=' + key + ']');
   let lastStats = null;
+
+  // ---- health: parts that have stopped working, and restarts worth knowing about ----
+  // /stats carries the short version (healthSeq, healthBad); /health is only fetched when that says
+  // something changed, or while something is broken so its retry count and time keep moving.
+  let healthSeqSeen = -1, healthPolls = 0, healthGone = {};
+  const H_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 2 21h20L12 3z"/><path d="M12 10v5"/><path d="M12 18h.01"/></svg>';
+  function hAgo(sec) {          // a plain length of time; the page's own fmtAgo adds "ago" itself
+    return sec < 60 ? sec + ' s' : sec < 3600 ? Math.floor(sec / 60) + ' min' : Math.floor(sec / 3600) + ' h ' + Math.floor(sec % 3600 / 60) + ' min';
+  }
+  async function checkHealth(s) {
+    if (s.healthSeq === undefined) return;             // firmware from before the health check
+    const bad = (s.healthBad || []).length > 0;
+    if (s.healthSeq === healthSeqSeen && !bad && !$('healthBar').childElementCount) return;
+    if (s.healthSeq === healthSeqSeen && bad && (healthPolls++ % 3)) return;
+    healthSeqSeen = s.healthSeq;
+    let h;
+    try { h = await (await fetch('/health', NO_CACHE)).json(); } catch (e) { return; }
+    const rows = [];
+    for (const p of h.parts) if (p.state === 'failed')
+      rows.push('<div class="hrow">' + H_ICON + '<div><b>' + p.name + ' ' + p.why + '</b><small>Trying it again every few seconds · ' +
+                p.retries + (p.retries === 1 ? ' try' : ' tries') + ' · for ' + hAgo(p.for) + '</small></div></div>');
+    // one-off problems in the last half hour that no broken part already explains
+    const parts = h.parts.map(p => p.name);
+    h.events.forEach(e => {
+      const key = e.text + '@' + Math.round((h.uptime - e.ago) / 10);
+      if (!e.bad || e.ago > 1800 || healthGone[key] || parts.some(n => e.text.startsWith(n))) return;
+      rows.push('<div class="hrow note">' + H_ICON + '<div><b>' + esc(e.text) + '</b><small>' + hAgo(e.ago) + ' ago</small></div>' +
+                '<button class="x" type="button" aria-label="Dismiss" data-k="' + esc(key) + '">×</button></div>');
+    });
+    const bar = $('healthBar');
+    bar.innerHTML = rows.join('');
+    bar.hidden = !rows.length;
+    bar.querySelectorAll('.x').forEach(b => b.onclick = () => { healthGone[b.dataset.k] = 1; b.parentNode.remove(); bar.hidden = !bar.childElementCount; });
+  }
   const autoOn = () => document.querySelector('[data-key=autoBriEna]').checked;
 
   function showModeHint() {

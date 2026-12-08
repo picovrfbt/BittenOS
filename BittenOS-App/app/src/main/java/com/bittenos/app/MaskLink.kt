@@ -110,6 +110,7 @@ object MaskLink {
         })
         startNsd()
         scope.launch { run() }
+        MaskHealth.start(app)
     }
 
     /** Look again now rather than at the next tick: the app came forward, an address was typed. */

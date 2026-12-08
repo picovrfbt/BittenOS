@@ -116,8 +116,18 @@ bool imuBegin() { //the I2C address depends on the board's SDO pin
   return imu.beginI2C(BMI2_I2C_SEC_ADDR) == BMI2_OK;           //0x69
 }
 
+//A working accelerometer never reads exactly the same three numbers twice in a row for long: its
+//own noise moves the last bits even on a table. Frozen numbers mean a sensor that answers but has
+//stopped measuring, which the I2C check alone can't see.
+uint32_t tiltVaryAt = 0;
+bool tiltStuck = false;
+
 bool readAccel() { //false if the sensor didn't answer; loop() counts those and gives up on it
   if(imu.getSensorData() != BMI2_OK) return false;
+  if(imu.data.accelX != accelX || imu.data.accelY != accelY || imu.data.accelZ != accelZ) {
+    tiltVaryAt = millis();
+    tiltStuck = false;
+  }
   accelX = imu.data.accelX;
   accelY = imu.data.accelY;
   accelZ = imu.data.accelZ;
@@ -132,6 +142,11 @@ Adafruit_APDS9960 apds;
 
 int apdsprox = 0; //latest proximity (0-255, higher = closer), read by loop() every 100 ms
 uint8_t imuFails = 0, apdsFails = 0;   //reads in a row that got nothing back
+//The boop sensor's last raw readings, to notice one stuck on a single value. Proximity alone can sit
+//still in a still room, so the light reading has to have frozen with it before it counts.
+int boopLastRaw = -1, boopLastAls = -1;
+uint32_t boopVaryAt = 0;
+bool boopStuck = false;
 volatile bool boopCalRequest = false;  //set by /boopcal, done on the loop task
 int boopRawBuf[5] = {0, 0, 0, 0, 0};   //the last five raw readings, for a median
 uint8_t boopRawIdx = 0;
@@ -330,6 +345,93 @@ inline void logPrint(const __FlashStringHelper *str) {
 
 void logPrint(const String &str) {
     logPrint(str.c_str());
+}
+
+//--------------------------------//HEALTH: is every part that is switched on actually working?
+//Each part is checked only while something uses it, so a sensor you never fitted or switched off is
+//never an error. A part that stops working is retried quietly; only a problem that is still there
+//after HEALTH_WARN_MS is told about - a loose wire that comes back on its own never bothers you. The
+//warning goes three ways: a one-off message across the inside screen, an icon that stays in its
+//corner until the part is back, and healthSeq going up, which the app turns into a notification.
+enum : uint8_t { HP_MIC, HP_BOOP, HP_TILT, HP_SCREEN, HP_COUNT };
+const char *const healthIds[HP_COUNT]   = {"mic", "boop", "tilt", "screen"};
+const char *const healthNames[HP_COUNT] = {"Mic", "Boop sensor", "Tilt sensor", "Inside screen"};
+const char *const healthShout[HP_COUNT] = {"MIC", "BOOP SENSOR", "TILT SENSOR", "SCREEN"};
+#define HEALTH_WARN_MS 8000
+struct HealthPart {
+  uint8_t st = 0;          //0 not checked (nothing uses it), 1 working, 2 a problem
+  bool warned = false;     //the problem has lasted long enough to be told about
+  uint32_t badSince = 0;
+  uint16_t retries = 0;    //restarts tried since it went wrong
+  const char *why = "";    //always a string literal, so the web task can read it safely
+};
+HealthPart health[HP_COUNT];
+volatile uint16_t healthSeq = 0;           //goes up once per new warning, for the app's notification
+
+#define HEALTH_EVENTS 12                   //the last few things that went wrong or came back
+struct HealthEvent { uint32_t at; String text; bool bad; };
+HealthEvent healthEv[HEALTH_EVENTS];
+uint8_t healthEvNext = 0, healthEvCount = 0;
+//The inside screen's one-off message: three lines, shown until healthMsgUntil
+String healthMsg[3];
+uint32_t healthMsgUntil = 0;
+bool healthMsgPending = false;
+//What the web task reads. Built on the loop task under this lock, so a request never sees a String
+//halfway through being rewritten.
+SemaphoreHandle_t healthMutex = NULL;
+String healthJson = "{}";
+bool healthDirty = true;
+
+bool healthEvent(const String &text, bool bad) {   //false if it was a repeat, and dropped
+  //the same thing again within a minute is the same event, not a new one
+  if(healthEvCount) {
+    HealthEvent &last = healthEv[(healthEvNext + HEALTH_EVENTS - 1) % HEALTH_EVENTS];
+    if(last.text == text && millis() - last.at < 60000) return false;
+  }
+  healthEv[healthEvNext] = {millis(), text, bad};
+  healthEvNext = (healthEvNext + 1) % HEALTH_EVENTS;
+  if(healthEvCount < HEALTH_EVENTS) healthEvCount++;
+  logPrint((bad ? "[E] Health: " : "[I] Health: ") + text);
+  healthDirty = true;
+  return true;
+}
+
+//Something that happens once rather than a part that stays broken: a restart after a crash, a face
+//file that will not open. Told about straight away, the same three ways.
+void healthAlert(const String &l1, const String &l2, const String &l3, const String &text) {
+  if(!healthEvent(text, true)) return;   //a face missing on every boop is one problem, not one a boop
+  healthSeq++;
+  healthMsg[0] = l1; healthMsg[1] = l2; healthMsg[2] = l3;
+  healthMsgPending = true;          //timed from when the screen first shows it
+}
+
+void healthSet(uint8_t p, bool checked, bool ok, const char *why) {
+  HealthPart &h = health[p];
+  uint8_t was = h.st;
+  if(!checked) {
+    h.st = 0; h.warned = false; h.retries = 0; h.why = "";
+  } else if(ok) {
+    if(was == 2 && h.warned) healthEvent(String(healthNames[p]) + " is working again", false);
+    h.st = 1; h.warned = false; h.retries = 0; h.why = "";
+  } else {
+    if(was != 2) { h.st = 2; h.badSince = millis(); h.warned = false; h.retries = 0; }
+    if(h.why != why) { h.why = why; healthDirty = true; }
+    if(!h.warned && millis() - h.badSince >= HEALTH_WARN_MS) {
+      h.warned = true;
+      healthSeq++;
+      healthEvent(String(healthNames[p]) + " " + why, true);
+      healthMsg[0] = F("PROBLEM");
+      healthMsg[1] = healthShout[p];
+      healthMsg[2] = F("NOT WORKING");
+      healthMsgPending = true;          //timed from when the screen first shows it
+    }
+  }
+  if(h.st != was) healthDirty = true;
+}
+
+bool healthAnyWarned() {
+  for(int p = 0; p < HP_COUNT; p++) if(health[p].warned) return true;
+  return false;
 }
 
 //--------------------------------//web / wifi
@@ -669,6 +771,11 @@ bool micI2SBegin() {
 int16_t raveRing[RAVE_RING];
 uint16_t raveRingAt = 0;
 
+//For the health check. A working mic always hisses a little, so its raw words keep changing even in
+//a silent room; a dead or unplugged one sends nothing, or the same word over and over.
+uint32_t micGotAt = 0, micVaryAt = 0;
+int32_t micLastRaw = 0;
+
 void micCollect() {
   if(micIs("I2S")) {
     if(!micI2SReady) return;
@@ -677,7 +784,9 @@ void micCollect() {
       size_t got = 0;
       esp_err_t e = i2s_channel_read(micRxChan, buf, sizeof(buf), &got, 0);
       int n = got / sizeof(int32_t);
+      if(n > 0) micGotAt = millis();
       for(int i = 0; i < n; i++) {
+        if(buf[i] != micLastRaw) { micLastRaw = buf[i]; micVaryAt = millis(); }
         int v = (int)(buf[i] >> MIC_I2S_SHIFT);
         if(v < micWinMin) micWinMin = v;
         if(v > micWinMax) micWinMax = v;
@@ -699,8 +808,10 @@ void micCollect() {
     return;
   }
   int rawInput = 0;
+  micGotAt = millis();
   for(int i = 0; i < 16; i++) {           //analog: loop() comes back thousands of times a second
     adc_oneshot_read(adc_handle, MICpin, &rawInput);
+    if(rawInput != micLastRaw) { micLastRaw = rawInput; micVaryAt = millis(); }
     if(rawInput < micWinMin) micWinMin = rawInput;
     if(rawInput > micWinMax) micWinMax = rawInput;
   }
@@ -999,6 +1110,7 @@ bool loadAnim(String anim, String temp) {
       if (!file) {
         logPrint(F("[E] There was an error opening the animation file!"));
         file.close();
+        if(anim.endsWith(".json")) healthAlert(F("PROBLEM"), F("FACE MISSING"), anim.substring(0, 21), "Face " + anim + " is missing");
         return false;
       }
       logPrint(F("[I] Animation file opened!"));
@@ -1009,6 +1121,8 @@ bool loadAnim(String anim, String temp) {
     
     if(error){
       logPrint("[E] Failed to deserialize animation file! : " + String(error.c_str()));
+      if(anim.endsWith(".json"))
+        healthAlert(F("PROBLEM"), F("FACE DAMAGED"), anim.substring(0, 21), "Face " + anim + " is damaged and would not load");
       return false;
     }
 
@@ -2252,6 +2366,9 @@ void startWiFiWeb() {
     st["display"] = displayOn;
     st["sleeping"] = sleeping;
     st["anim"] = anim;
+    st["healthSeq"] = healthSeq;                                      //goes up once per new problem
+    JsonArray hb = st["healthBad"].to<JsonArray>();                   //parts not working right now
+    for(int p = 0; p < HP_COUNT; p++) if(health[p].warned) hb.add(healthIds[p]);
     st["frame"] = currentVisorFrame;
     st["frames"] = visorNow ? visorNow->numOfFrames : 0;
     String out;
@@ -2447,6 +2564,13 @@ void startWiFiWeb() {
   
   server.on("/log", HTTP_GET, [](AsyncWebServerRequest *request) {
     request->send(200, "text/plain", logBuffer);
+  });
+
+  server.on("/health", HTTP_GET, [](AsyncWebServerRequest *request) {
+    xSemaphoreTake(healthMutex, portMAX_DELAY);
+    String out = healthJson;
+    xSemaphoreGive(healthMutex);
+    request->send(200, "application/json", out);
   });
 
   server.on("/ota", HTTP_POST, [](AsyncWebServerRequest *request){ //runs once the upload has finished
@@ -3406,9 +3530,27 @@ void setup() {
     while(1){};
   }
 
+  healthMutex = xSemaphoreCreateMutex();
   if(!cfg.load()) {
     logPrint(F("[E] An Error has occurred while loading config file! Loading defaults"));
     cfg.setDefault();
+    healthAlert(F("PROBLEM"), F("SETTINGS LOST"), F("DEFAULTS LOADED"),
+                F("Settings could not be read, so the defaults were loaded"));
+  }
+  //Why the last run ended. A crash or a power dip restarts the mask in a second or two, which is
+  //easy to miss on a con floor - this is the only trace it leaves.
+  switch(esp_reset_reason()) {
+    case ESP_RST_BROWNOUT:
+      healthAlert(F("RESTARTED"), F("POWER DIPPED"), F("CHECK BATTERY"),
+                  F("Restarted because the power dipped: battery low or a cable loose"));
+      break;
+    case ESP_RST_PANIC:
+      healthAlert(F("RESTARTED"), F("AFTER A CRASH"), F(""), F("Restarted after a crash"));
+      break;
+    case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT:
+      healthAlert(F("RESTARTED"), F("IT FROZE"), F(""), F("Restarted after freezing"));
+      break;
+    default: break;
   }
 
   micNoise = (float)cfg.spMin;   //the noise floor measured last time
@@ -3495,8 +3637,9 @@ void setup() {
 
   if(cfg.oledEna) {
     if(!oled.init(oledAddr,cfg.bOled,INApresent)) {
+      //Left switched on: this used to turn the setting off, and the next save of anything made that
+      //stick, so a screen that missed one start stayed off for good. The loop retries it instead.
       logPrint(F("[E] An Error has occurred while initializing SSD1306!"));
-      cfg.oledEna = false;
     } else {
       oledInitDone = true;
       oled.setFlip(cfg.oledFlip);
@@ -3558,6 +3701,7 @@ bool btnHeld = false, btnLongDone = false; //button: held down now / hold action
 bool btnWaitingSingle = false;
 unsigned long btnFirstRelease = 0;
 unsigned long lastImuRetry = 0, lastApdsRetry = 0; //sensor not found yet: when it was last looked for
+unsigned long lastOledRetry = 0, lastMicRetry = 0, lastHealthAt = 0, micWantedSince = 0;
 
 //How the mouth moves with your voice, chosen by Mouth movement in Settings:
 //  flap   - upstream's. The mouth opens by one pixel and volume only decides how far along the
@@ -4629,6 +4773,128 @@ void autoBrightnessStep() {
 //--------------------------------//Status screen from screen.json
 inline bool oledLegacy() { return cfg.oledEna && oledInitDone && !screenHasLayout(); }
 
+//The JSON the web task serves, for /health. Built here, on the loop task, only when something changed.
+static void healthBuildJson() {
+  JsonDocument d;
+  d["seq"] = healthSeq;
+  d["uptime"] = millis() / 1000;
+  JsonArray parts = d["parts"].to<JsonArray>();
+  for(int p = 0; p < HP_COUNT; p++) {
+    JsonObject o = parts.add<JsonObject>();
+    o["id"] = healthIds[p];
+    o["name"] = healthNames[p];
+    o["state"] = health[p].st == 0 ? "off" : health[p].st == 1 ? "ok" : health[p].warned ? "failed" : "retrying";
+    o["why"] = health[p].why;
+    o["for"] = health[p].st == 2 ? (millis() - health[p].badSince) / 1000 : 0;
+    o["retries"] = health[p].retries;
+  }
+  JsonArray ev = d["events"].to<JsonArray>();
+  for(int i = 0; i < healthEvCount; i++) {           //newest first
+    HealthEvent &e = healthEv[(healthEvNext + HEALTH_EVENTS - 1 - i) % HEALTH_EVENTS];
+    JsonObject o = ev.add<JsonObject>();
+    o["ago"] = (millis() - e.at) / 1000;
+    o["text"] = e.text;
+    o["bad"] = e.bad;
+  }
+  String out;
+  serializeJson(d, out);
+  xSemaphoreTake(healthMutex, portMAX_DELAY);
+  healthJson = out;
+  xSemaphoreGive(healthMutex);
+}
+
+void healthStep() {
+  if(millis() - lastHealthAt < 500) return;
+  lastHealthAt = millis();
+  uint32_t now = millis();
+
+  //Mic: read for Speech, for rave with its mic on, or for a phone listening over WiFi
+  bool micUsed = (raveActive ? raveUseMic : cfg.speechEna) || micStreamOn;
+  if(!micUsed) micWantedSince = 0;
+  else if(!micWantedSince) { micWantedSince = now; micGotAt = micVaryAt = now; }
+  bool micSettled = micUsed && now - micWantedSince > 3000;
+  const char *micWhy = nullptr;
+  if(micIs("I2S") && !micI2SReady)   micWhy = "did not start - check its wires";
+  else if(now - micGotAt > 2000)     micWhy = "is sending no sound at all";
+  else if(now - micVaryAt > 3000)    micWhy = "hears dead silence - unplugged or broken";
+  if(micSettled && micWhy && micIs("I2S") && now - lastMicRetry >= 5000) {
+    lastMicRetry = now;
+    health[HP_MIC].retries++;
+    micI2SReady = micI2SBegin();
+    micGotAt = micVaryAt = now;          //give the restarted mic a fair chance before judging again
+  }
+  if(micSettled) healthSet(HP_MIC, true, micWhy == nullptr, micWhy ? micWhy : "");
+  else if(!micUsed) healthSet(HP_MIC, false, true, "");
+
+  //Boop sensor
+  bool boopUsed = cfg.boopEna && boopIsApds();
+  if(boopUsed && boopIs("APDS9930") && ToFInitDone && !boopStuck && now - boopVaryAt > 60000) {
+    boopStuck = true;                    //a minute without a flicker of change: restart it
+    ToFInitDone = false;
+    boopVaryAt = now;
+    logPrint(F("[E] Boop sensor stuck on one reading: restarting it"));
+  }
+  healthSet(HP_BOOP, boopUsed, ToFInitDone && !boopStuck,
+            !ToFInitDone && !boopStuck ? "is not answering - check its wires" : "is stuck on one reading");
+
+  //Tilt sensor: tilt faces, and sleep when left alone
+  bool tiltUsed = cfg.tiltEna || cfg.sleepEna;
+  if(tiltUsed && tiltInitDone && !tiltStuck && now - tiltVaryAt > 10000) {
+    tiltStuck = true;
+    tiltInitDone = false;
+    tiltVaryAt = now;
+    logPrint(F("[E] Tilt sensor frozen on one reading: restarting it"));
+  }
+  healthSet(HP_TILT, tiltUsed, tiltInitDone && !tiltStuck,
+            !tiltInitDone && !tiltStuck ? "is not answering - check its wires" : "is frozen on one reading");
+
+  //Inside screen
+  healthSet(HP_SCREEN, cfg.oledEna, oledInitDone, "is not answering - check its wires");
+
+  //the age of each problem and event changes every second, so the JSON is rebuilt that often anyway
+  static uint32_t builtAt = 0;
+  if(healthDirty || now - builtAt >= 1000) {
+    healthDirty = false;
+    builtAt = now;
+    healthBuildJson();
+  }
+}
+
+//A solid square with a ! cut out of it: a triangle at 8 pixels reads as a bell. Top row first, bit 7 leftmost
+static const uint8_t HEALTH_ICON[8] = {0xFF, 0xE7, 0xE7, 0xE7, 0xE7, 0xFF, 0xE7, 0xFF};
+
+static void healthPx(uint8_t *buf, int x, int y, bool on) {
+  if(x < 0 || x > 127 || y < 0 || y > 63) return;
+  if(on) buf[(y >> 3) * 128 + x] |= 1 << (y & 7);
+  else   buf[(y >> 3) * 128 + x] &= ~(1 << (y & 7));
+}
+
+static void healthIcon(uint8_t *buf, int x, int y) {
+  for(int r = -1; r < 9; r++) for(int c = -1; c < 9; c++) healthPx(buf, x + c, y + r, false);   //a clear margin
+  for(int r = 0; r < 8; r++) for(int c = 0; c < 8; c++)
+    if(HEALTH_ICON[r] & (0x80 >> c)) healthPx(buf, x + c, y + r, true);
+}
+
+//Drawn over whatever page is up: the one-off message, or else the icon while something is broken
+static void healthOverlay(uint8_t *buf) {
+  if(healthMsgPending) { healthMsgPending = false; healthMsgUntil = millis() + 5000; }
+  if(healthMsgUntil && millis() < healthMsgUntil) {
+    memset(buf, 0, 1024);
+    for(int l = 0; l < 3; l++) {
+      if(healthMsg[l] == "") continue;
+      //the first line big in the yellow band; the others big if they fit, small if not
+      uint8_t size = (l == 0 || screenTextWidth(healthMsg[l], 2) <= 126) ? 2 : 1;
+      int y = l == 0 ? 0 : (l == 1 ? 22 : 44);
+      if(size == 1) y += 4;
+      screenDrawText(buf, healthMsg[l], (128 - screenTextWidth(healthMsg[l], size)) / 2, y, size);
+    }
+    if(healthMsg[0] == "PROBLEM") { healthIcon(buf, 2, 4); healthIcon(buf, 118, 4); }
+    return;
+  }
+  healthMsgUntil = 0;
+  if(healthAnyWarned()) healthIcon(buf, 119, 4);
+}
+
 void screenTick() {
   if(slotActive) return;                   //the slot machine draws the screen itself while it spins
   if(screenReloadReq) {                    //a new layout was just saved from the designer
@@ -4665,6 +4931,7 @@ void screenTick() {
   //blinks on a 600 ms beat, so while it is blinking the draw has to come round faster than that or
   //it would stop on whichever half it last drew.
   unsigned long drawEvery = clockKnown() ? 400 : 200;
+  if(healthMsgPending || (healthMsgUntil && millis() >= healthMsgUntil)) drawEvery = 0;   //take the message down on time
   if(millis() - lastScreenDraw < drawEvery) return;
   lastScreenDraw = millis();
   ScreenData d;
@@ -4747,6 +5014,7 @@ void screenTick() {
   screenShownPage = page;
 
   screenRender(screenBuf, d, page);
+  healthOverlay(screenBuf);
   //Only the rows that actually changed go down the wire. A whole-screen push is about 30 ms of
   //blocked I2C, and the panels are drawn from this same loop, so pushing all of it for a redraw
   //that moved one line of text shows up in the face as a stutter.
@@ -5019,6 +5287,7 @@ void loop() {
         }
       } else {
         apdsFails = 0;
+        if(prox != boopLastRaw) { boopLastRaw = prox; boopVaryAt = millis(); boopStuck = false; }
         if(boopFloor < 0) {                    //first reading: prime the median and the resting level
           for(int i = 0; i < 5; i++) boopRawBuf[i] = prox;
           boopFloor = prox;
@@ -5057,6 +5326,7 @@ void loop() {
     if(boopIs("APDS9930") && ToFInitDone) {    //every 100 ms, to catch a paw's shadow as it arrives
       alsCh0 = apds9930Read16(0x14);
       alsCh1 = apds9930Read16(0x16);
+      if(alsCh0 >= 0 && alsCh0 != boopLastAls) { boopLastAls = alsCh0; boopVaryAt = millis(); boopStuck = false; }
       //While the panels are blanked for a light reading, and just after, the reading is the room
       //without the panels: not a shadow, and not what normal looks like with them on.
       if(alsCh0 >= 0 && !blanking && millis() >= alsSkipUntil) {
@@ -5352,6 +5622,7 @@ void loop() {
     }
   }
 
+  healthStep();
   i2cScanStep();
   if(i2cFresh) { //a sensor that has stopped answering is marked missing, so the retries restart it
     i2cFresh = false;
@@ -5363,17 +5634,25 @@ void loop() {
       tiltInitDone = false;
       logPrint("[E] Tilt sensor gone from the bus; I2C has: " + i2cFound);
     }
+    if(oledInitDone && cfg.oledEna && i2cFound.indexOf("0x3c") < 0) {
+      oledInitDone = false;                 //gone from the bus: the retry below brings it back
+      logPrint("[E] Inside screen gone from the bus; I2C has: " + i2cFound);
+    }
   }
 
   if(!tiltInitDone && lastImuRetry+5000<=millis()) { //plugged back in? pick it up without a restart
     lastImuRetry = millis();
+    health[HP_TILT].retries++;
     tiltInitDone = imuBegin();
+    if(tiltInitDone) tiltVaryAt = millis();   //a fresh window before it can be called frozen again
     if(tiltInitDone) logPrint(F("[I] Tilt sensor back"));
   }
 
   if(boopIsApds() && !ToFInitDone && lastApdsRetry+5000<=millis()) {
     lastApdsRetry = millis();
+    health[HP_BOOP].retries++;
     ToFInitDone = boopSensorStart();
+    if(ToFInitDone) boopVaryAt = millis();
     if(ToFInitDone) logPrint("[I] Boop sensor found; I2C: " + i2cFound);
     else logPrint("[E] Boop sensor not starting; I2C has: " + i2cFound);
   }
@@ -5539,11 +5818,12 @@ void loop() {
     vaStatLast = millis();
     //Serial.println(">OLED:"+String(micros()-looptime));
   }
-  if (!oledInitDone && cfg.oledEna) {
+  if (!oledInitDone && cfg.oledEna && millis() - lastOledRetry >= 5000) {
+    lastOledRetry = millis();
     if(!oled.init(oledAddr,cfg.bOled,INApresent)) {
-      logPrint(F("[E] An Error has occurred while initializing SSD1306."));
-      cfg.oledEna = false;
+      health[HP_SCREEN].retries++;          //kept on: it is tried again in five seconds
     } else {
+      if(health[HP_SCREEN].st == 2) logPrint(F("[I] Inside screen back"));
       oledInitDone = true;               //switched on from the page: fill the screen straight away
       oled.setFlip(cfg.oledFlip);
       screenPrevValid = false;

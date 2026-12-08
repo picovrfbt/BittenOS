@@ -65,6 +65,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.bittenos.app.AppPrefs
 import com.bittenos.app.Cfg
 import com.bittenos.app.Faces
+import com.bittenos.app.MaskHealth
 import com.bittenos.app.MaskLink
 import com.bittenos.app.Pending
 import com.bittenos.app.Soundboard
@@ -105,6 +106,7 @@ fun AppScreen() {
             else Column(Modifier.fillMaxSize()) {
                 Top(link)
                 WaitingBar(link is MaskLink.State.Connected)
+                HealthBar(link is MaskLink.State.Connected)
                 // Pages slide a little and fade: forward from the right, back from the left
                 AnimatedContent(route, Modifier.weight(1f), transitionSpec = {
                     val d = if (Nav.forward) 1 else -1
@@ -567,6 +569,66 @@ private fun WaitingBar(connected: Boolean) {
             }
         }
     }
+}
+
+/**
+ * The mask's health check: a red row for each part that has stopped working, and an amber one for
+ * a restart or a broken face file in the last half hour. Every screen shows it, under the header.
+ */
+@Composable
+private fun HealthBar(connected: Boolean) {
+    val report by MaskHealth.report.collectAsState()
+    val gone by MaskHealth.dismissed.collectAsState()
+    if (!connected) return
+    val r = report ?: return
+    val broken = r.parts.filter { it.failed }
+    val notes = r.events.filter { e ->
+        e.bad && e.ago < 1800 && e.key !in gone && r.parts.none { e.text.startsWith(it.name) }
+    }
+    if (broken.isEmpty() && notes.isEmpty()) return
+    Column(Modifier.padding(horizontal = Hud.Edge).padding(bottom = 10.dp).fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        broken.forEach { p ->
+            Row(Modifier.fillMaxWidth().background(Color(0xFF1C0B0B), RoundedCornerShape(2.dp))
+                .border(1.dp, Hud.Red, RoundedCornerShape(2.dp)).padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Caps("⚠", color = Hud.Red, size = 14.sp, weight = FontWeight.Bold)
+                HGap(10)
+                Column(Modifier.weight(1f)) {
+                    Caps("${p.name} not working", color = Hud.Red, weight = FontWeight.Bold, maxLines = 2)
+                    Note(p.why.replaceFirstChar { it.uppercase() }, color = Color(0xFFE3B0B0))
+                    Mono("Retrying · ${p.retries} ${if (p.retries == 1) "try" else "tries"} · for ${agoText(p.forSec)}",
+                        color = Color(0xFFC98A8A), size = 10.sp)
+                }
+            }
+        }
+        notes.forEach { e ->
+            Row(Modifier.fillMaxWidth().background(Color(0xFF160F05), RoundedCornerShape(2.dp))
+                .border(1.dp, Color(0xFF6A4E17), RoundedCornerShape(2.dp)).padding(start = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Caps("⚠", color = Hud.Amber, size = 14.sp, weight = FontWeight.Bold)
+                HGap(10)
+                Column(Modifier.weight(1f).padding(vertical = 10.dp)) {
+                    // "Restarted because the power dipped: battery low or a cable loose" reads as a
+                    // headline and the advice under it
+                    val head = e.text.substringBefore(": ")
+                    Caps(head, color = Hud.Amber, weight = FontWeight.Bold, maxLines = 2)
+                    if (head != e.text) Note(e.text.substringAfter(": ").replaceFirstChar { it.uppercase() }, color = Color(0xFFD8C08A))
+                    Mono("${agoText(e.ago)} ago", color = Color(0xFF8B7A55), size = 10.sp)
+                }
+                Box(Modifier.heightIn(min = 44.dp).hudClick { MaskHealth.dismiss(e.key) }.padding(horizontal = 14.dp),
+                    contentAlignment = Alignment.Center) {
+                    Caps("OK", color = Hud.Amber, weight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+private fun agoText(sec: Long) = when {
+    sec < 60 -> "${sec}s"
+    sec < 3600 -> "${sec / 60} min"
+    else -> "${sec / 3600}h ${sec % 3600 / 60}m"
 }
 
 @Composable
