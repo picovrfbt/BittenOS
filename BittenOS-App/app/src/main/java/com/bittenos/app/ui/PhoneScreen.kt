@@ -8,6 +8,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -31,6 +32,15 @@ import kotlinx.coroutines.delay
 /** Phone alerts: pairing this phone with the mask, what it sends, and the quick replies. */
 @Composable
 fun PhoneScreen() {
+    HudColumn {
+        Crumb("008", "Phone alerts")
+        PhonePanels()
+    }
+}
+
+/** The Phone alerts panels, also the personal phone's home page. */
+@Composable
+fun ColumnScope.PhonePanels(afterLink: @Composable () -> Unit = {}) {
     val ctx = LocalContext.current
     val st by PhoneLink.state.collectAsState()
     val note by PhoneLink.note.collectAsState()
@@ -55,8 +65,7 @@ fun PhoneScreen() {
     val mic = has(Manifest.permission.RECORD_AUDIO)
     val access = MaskNotifyService.hasAccess(ctx)
 
-    HudColumn {
-        Crumb("008", "Phone alerts")
+    run {
         Panel("01", "This phone and the mask") {
             Note("For the phone with your SIM in it, off the mask's WiFi. Its calls and texts show on the inside screen; the mask's button answers and replies. Linked over Bluetooth, paired once with a code from the inside screen.")
             Gap(10)
@@ -81,12 +90,18 @@ fun PhoneScreen() {
                     HudButton("Forget the mask", { PhoneLink.forget() }, Modifier.weight(1f), BtnKind.Danger)
                 }
             }
+            val personal by com.bittenos.app.AppPrefs.personal.collectAsState()
+            SetRow("Personal phone", "The app opens here, with small mask controls over Bluetooth. Off: the full mask app.") {
+                HudToggle(personal, { com.bittenos.app.AppPrefs.setPersonal(it); Nav.home() })
+            }
             if (online()) {
                 Gap(6)
                 CfgToggle("phoneEna", "Phone alerts on the mask", "The mask's side of it. Switch on, then restart the mask once.")
             } else Hint("The mask's side is a switch too: Phone alerts, on the mask's web page, or on this page while this phone is on the mask's WiFi. Then restart the mask once.",
                 Modifier.padding(top = 8.dp))
         }
+
+        afterLink()
 
         Panel("02", "Permissions") {
             PermRow("Notifications", "To see texts and use their Reply buttons", access) {

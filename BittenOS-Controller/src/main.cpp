@@ -5105,6 +5105,58 @@ static void phoneAudioPump() {
   }
 }
 
+//--- the mask's own controls from the phone, for a phone that is not on the mask's WiFi
+static String phStateSent;
+static uint32_t phStateAt = 0;
+static void phoneSendFaces() {
+  String names[MAX_ANIMS]; int n;
+  xSemaphoreTake(animQueueMutex, portMAX_DELAY);
+  n = totalAnims;
+  for(int i = 0; i < n; i++) names[i] = availAnims[i];
+  xSemaphoreGive(animQueueMutex);
+  int room = 120;                                 //what one notify carries: the link's size, less the header
+  NimBLEServer *srv = NimBLEDevice::getServer();
+  if(srv) room = max(20, (int)srv->getPeerInfoByHandle(phoneConn).getMTU() - 3 - 10);
+  String chunk; bool first = true;
+  for(int i = 0; i <= n; i++) {
+    bool full = i < n && (int)(chunk.length() + names[i].length() + 1) > room;
+    if(i == n || full) {
+      phoneSend(String("faces") + PHONE_SEP + (first ? "1" : "0") + PHONE_SEP + (i == n ? "1" : "0") + PHONE_SEP + chunk);
+      first = false; chunk = "";
+    }
+    if(i < n) chunk += names[i] + ";";
+  }
+}
+static String phoneStateMsg() {
+  xSemaphoreTake(animQueueMutex, portMAX_DELAY);
+  String a = currentAnim;
+  xSemaphoreGive(animQueueMutex);
+  return String("state") + PHONE_SEP + a + PHONE_SEP + String(cfg.bVisor) + PHONE_SEP + (sleeping ? "1" : "0") +
+         PHONE_SEP + (displayOn ? "1" : "0") + PHONE_SEP + (raveActive ? "1" : "0") + PHONE_SEP + (cfg.autoBriEna ? "1" : "0");
+}
+//M what value: the same things the app's header and home page do over the WiFi
+static void phoneControl(String *f, int n) {
+  const String &w = f[1];
+  if(w == "get") { phoneSendFaces(); phStateSent = ""; }
+  else if(w == "face" && n > 2) {
+    if(animNameOk(f[2]) && LittleFS.exists("/anims/" + f[2])) {
+      xSemaphoreTake(animQueueMutex, portMAX_DELAY);
+      animToLoad = f[2];
+      xSemaphoreGive(animQueueMutex);
+    }
+  }
+  else if(w == "next") doButtonAction("nextFace", "", -1);
+  else if(w == "prev") doButtonAction("prevFace", "", -1);
+  else if(w == "bright" && n > 2) {
+    int v = f[2].toInt();
+    if(v >= 0 && v <= 15) { cfg.bVisor = v; brightnessDirty = true; if(n > 3 && f[3] == "1") cfg.save(); }
+  }
+  else if(w == "sleep" && n > 2) sleepRequest = f[2] == "1" ? 1 : -1;
+  else if(w == "display" && n > 2) { displayOn = f[2] == "1"; displayDirty = true; }
+  else if(w == "rave" && n > 2 && visorType == "MAX72XX") { if(f[2] == "1") raveStartReq = true; else raveStopReq = true; }
+  phStateAt = 0;                                  //answer with the new state straight away
+}
+
 //--- what the phone said
 static void phoneHandle(const String &msg) {
   String f[10]; int n = 0, from = 0;
@@ -5162,6 +5214,7 @@ static void phoneHandle(const String &msg) {
       phListen = false;
       phoneDoneScreen(PH_ICON_X, "DIDN'T WORK", "", f[1], 5000);
       break;
+    case 'M': if(n > 1) phoneControl(f, n); break; //M what value: a mask control
     case 'K':                                     //K to text: a reply went
       phTextRemove(phKey);
       phoneDoneScreen(PH_ICON_OK, "SENT", "to " + f[1], f[2], 3000);
@@ -5229,6 +5282,7 @@ void phoneStep() {
   if(phoneLinkedReq) {
     phoneLinkedReq = false;
     phHealthSent = healthEvTotal;               //what happened before it linked is not news
+    phStateSent = "";
     if(phonePinAt && millis() - phonePinAt < 120000) phoneDoneScreen(PH_ICON_OK, "PHONE PAIRED", "Linked", "calls and texts come here", 4000);
     phonePinAt = 0;
     logPrint(F("[I] Phone: linked"));
@@ -5254,6 +5308,12 @@ void phoneStep() {
     phoneShow(phCallRinging ? PU_RING : PU_NONE, 0);
   }
   phoneAudioPump();
+  //the mask's state, for the phone's controls: sent when it changes
+  if(phoneLinked() && millis() - phStateAt > 400) {
+    phStateAt = millis();
+    String st = phoneStateMsg();
+    if(st != phStateSent) { phStateSent = st; phoneSend(st); }
+  }
   //health problems go to the phone too, so they reach someone even off the WiFi
   if(phoneLinked() && phHealthSent < healthEvTotal) {
     uint32_t fresh = min(healthEvTotal - phHealthSent, (uint32_t)healthEvCount);

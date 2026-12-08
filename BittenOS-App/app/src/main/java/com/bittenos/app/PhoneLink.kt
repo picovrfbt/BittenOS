@@ -74,6 +74,13 @@ object PhoneLink {
 
     /** What the mask says: the fields of one message. Set by the notification listener. */
     @Volatile var onEvent: ((List<String>) -> Unit)? = null
+    /** The mask as it is now, for the quick controls: null until it has said */
+    data class Mask(val anim: String, val bright: Int, val sleeping: Boolean, val display: Boolean, val rave: Boolean, val autoBright: Boolean)
+    val mask = MutableStateFlow<Mask?>(null)
+    /** Its faces, as file names */
+    val faces = MutableStateFlow<List<String>>(emptyList())
+    private val facesIn = mutableListOf<String>()
+
     /** Dictation audio from the mask's mic */
     @Volatile var onAudio: ((ByteArray) -> Unit)? = null
 
@@ -134,7 +141,7 @@ object PhoneLink {
     fun stop() {
         stopScan()
         gatt?.let { runCatching { it.disconnect(); it.close() } }
-        gatt = null; rx = null
+        gatt = null; rx = null; mask.value = null
         state.value = St.Off
     }
 
@@ -241,6 +248,7 @@ object PhoneLink {
                 g.requestMtu(517)
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 rx = null
+                mask.value = null
                 if (enabled.value && gatt === g) { state.value = St.Away; g.connect() }   // keep watching for it
             }
         }
@@ -259,6 +267,7 @@ object PhoneLink {
                 note.value = null
                 send("H", "1")
                 sendReplies()
+                send("M", "get")
             }
         }
         @Deprecated("Android 12 and below")
@@ -274,8 +283,21 @@ object PhoneLink {
 
     private fun changed(u: UUID, v: ByteArray) {
         if (u == AUDIO) { onAudio?.invoke(v); return }
-        if (u == TX) onEvent?.invoke(String(v, Charsets.UTF_8).split(SEP))
+        if (u != TX) return
+        val f = String(v, Charsets.UTF_8).split(SEP)
+        when (f[0]) {
+            "state" -> if (f.size >= 7) mask.value = Mask(f[1], f[2].toIntOrNull() ?: 0, f[3] == "1", f[4] == "1", f[5] == "1", f[6] == "1")
+            "faces" -> if (f.size >= 4) synchronized(facesIn) {
+                if (f[1] == "1") facesIn.clear()
+                facesIn += f[3].split(';').filter { it.isNotBlank() }
+                if (f[2] == "1") faces.value = facesIn.sorted()
+            }
+            else -> onEvent?.invoke(f)
+        }
     }
+
+    /** One of the mask's own controls, over the link: face, next, prev, bright, sleep, display, rave, get */
+    fun control(vararg f: String) = send("M", *f)
 
     private suspend fun subscribe(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
         g.setCharacteristicNotification(c, true)

@@ -119,6 +119,8 @@ object AppPrefs {
     val raveMic = MutableStateFlow(true)
     /** The face maker's last face, for "Continue". */
     val lastEdited = MutableStateFlow<String?>(null)
+    /** Personal phone: the app opens on Phone alerts with small mask controls over Bluetooth, not the full mask app */
+    val personal = MutableStateFlow(false)
 
     private var started = false
 
@@ -132,6 +134,7 @@ object AppPrefs {
         raveMode.value = prefs.getInt("raveMode", 1)
         raveMic.value = prefs.getBoolean("raveMic", true)
         lastEdited.value = prefs.getString("lastEdited", null)
+        personal.value = prefs.getBoolean("personal", false)
     }
 
     fun setAccent(a: AccentChoice) { accent.value = a; prefs.edit().putString("accent", a.name).apply() }
@@ -143,5 +146,6 @@ object AppPrefs {
     }
     fun setRaveMode(v: Int) { raveMode.value = v; prefs.edit().putInt("raveMode", v).apply() }
     fun setRaveMic(v: Boolean) { raveMic.value = v; prefs.edit().putBoolean("raveMic", v).apply() }
+    fun setPersonal(v: Boolean) { personal.value = v; prefs.edit().putBoolean("personal", v).apply() }
     fun setLastEdited(v: String) { lastEdited.value = v; prefs.edit().putString("lastEdited", v).apply() }
 }

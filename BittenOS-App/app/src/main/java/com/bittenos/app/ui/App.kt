@@ -95,6 +95,7 @@ fun AppScreen() {
     HudTheme(accent.color) {
         val link by MaskLink.state.collectAsState()
         val route = Nav.stack.last()
+        val personal by AppPrefs.personal.collectAsState()
         val host = (link as? MaskLink.State.Connected)?.host
         LaunchedEffect(host) {
             // A new connection: read the real settings and the faces once
@@ -104,7 +105,7 @@ fun AppScreen() {
         Box(Modifier.fillMaxSize().stripes().imePadding()) {
             if (route.startsWith("web:")) WebPage(route.removePrefix("web:"))
             else Column(Modifier.fillMaxSize()) {
-                Top(link)
+                if (personal) PersonalTop() else Top(link)
                 WaitingBar(link is MaskLink.State.Connected)
                 HealthBar(link is MaskLink.State.Connected)
                 // Pages slide a little and fade: forward from the right, back from the left
@@ -115,8 +116,8 @@ fun AppScreen() {
                 }, label = "page") { r ->
                   CompositionLocalProvider(LocalScroll provides Nav.scroll(r)) {
                     when (r) {
-                        "home" -> HomeScreen(link)
-                        "menu" -> MenuScreen(link)
+                        "home" -> if (personal) PersonalHome() else HomeScreen(link)
+                        "menu" -> if (personal) PersonalMenu() else MenuScreen(link)
                         "voice" -> VoiceScreen(link)
                         "mic" -> MicScreen()
                         "lights" -> LightsScreen()
@@ -129,7 +130,7 @@ fun AppScreen() {
                         "rave" -> RaveScreen()
                         "sounds" -> SoundsScreen()
                         "phone" -> PhoneScreen()
-                        else -> HomeScreen(link)
+                        else -> if (personal) PersonalHome() else HomeScreen(link)
                     }
                   }
                 }
@@ -164,6 +165,24 @@ private fun Top(link: MaskLink.State) {
             val t = MaskLink.panels(want)?.trim()
             if (t == "on" || t == "off") { Toast.ok(if (t == "on") "Displays on" else "Displays off"); MaskLink.kick() } else Toast.bad(t ?: "No mask")
         } },
+    )
+}
+
+/** The personal phone's header: the same buttons, sent over the Bluetooth link. */
+@Composable
+private fun PersonalTop() {
+    val m by com.bittenos.app.PhoneLink.mask.collectAsState()
+    val now = m
+    HudHeader(
+        onMenu = { if (Nav.stack.last() == "menu") Nav.back() else Nav.go("menu") },
+        onBack = if (Nav.stack.size > 1) ({ Nav.back() }) else null,
+        onRave = { if (now == null) Toast.bad("No mask linked") else com.bittenos.app.PhoneLink.control("rave", if (now.rave) "0" else "1") },
+        rave = now?.rave == true,
+        sleeping = now?.sleeping == true,
+        display = now?.display ?: true,
+        online = now != null,
+        onSleep = { if (now != null) com.bittenos.app.PhoneLink.control("sleep", if (now.sleeping) "0" else "1") },
+        onPower = { if (now != null) com.bittenos.app.PhoneLink.control("display", if (now.display) "0" else "1") },
     )
 }
 
