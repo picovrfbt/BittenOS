@@ -879,6 +879,16 @@
     </details>
 
 
+    <!-- Phone alerts -->
+    <details class="section">
+      <summary><svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg><span class="what"><b>Phone alerts</b><small>Calls and texts from your own phone on the inside screen, over Bluetooth</small></span></summary>
+      <div class="group">
+        <label class="row"><span class="row-text"><b>Phone alerts</b><small>Lets one phone pair over Bluetooth and send its calls and texts to the inside screen. The button answers calls and replies to texts. Starts at the next restart.</small></span>
+          <input type="checkbox" class="toggle" data-key="phoneEna" data-label="Phone alerts"></label>
+        <div class="row"><span class="row-text"><small>Then open the BittenOS app on that phone, go to Phone alerts and tap Pair. A six-digit code appears on the inside screen: type it into the phone. Nobody can pair without seeing that code.</small></span></div>
+      </div>
+    </details>
+
     <!-- Remote -->
     <details class="section">
       <summary><svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg><span class="what"><b>Button remote</b><small>The three-button ESP-NOW remote, and what each button does</small></span></summary>
@@ -2089,7 +2099,7 @@
     const key = el.dataset.key, label = el.dataset.label || key, v = controlValue(el);
     const isSwitch = el.type === 'checkbox';
     if (isSwitch) el.disabled = true;
-    const msg = isSwitch ? label + (v ? ' on' : ' off') + (key === 'bleEna' ? ' — starts after a restart' : '')
+    const msg = isSwitch ? label + (v ? ' on' : ' off') + (key === 'bleEna' || key === 'phoneEna' ? ' — starts after a restart' : '')
       : label + ' saved';
     const ok = await saveParams(key + '=' + encodeURIComponent(v), msg);
     if (!ok && previous !== undefined) { setControl(el, previous); }

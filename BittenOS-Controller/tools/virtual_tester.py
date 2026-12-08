@@ -43,7 +43,7 @@ START = time.time()  # for the emulated uptime
 # in the config, so a setting the config file doesn't have yet still lands as a number or
 # a bool instead of a string (getBool/getInt/getFloat in src/fileOp.cpp).
 SAVECONFIG_KEYS = {
-    'boopEna': bool, 'speechEna': bool, 'tiltEna': bool, 'bleEna': bool, 'oledEna': bool,
+    'boopEna': bool, 'speechEna': bool, 'tiltEna': bool, 'bleEna': bool, 'phoneEna': bool, 'oledEna': bool,
     'sleepEna': bool, 'transEna': bool, 'bobEna': bool, 'boopCountEna': bool, 'boopLightEna': bool,
     'boopCount': int, 'boopBase': int, 'boopShade': int, 'transMs': int, 'sleepTol': float,
     'autoBriEna': bool, 'autoBriMode': str, 'autoBriSecs': int, 'autoBriMin': int, 'autoBriMax': int,

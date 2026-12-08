@@ -21,7 +21,7 @@ private:
 //--------------------------------//Config variables store/save/load/default
 class Config {
 public:
-  bool boopEna, speechEna, tiltEna, bleEna, oledEna, sleepEna, transEna, bobEna, boopCountEna, boopLightEna, autoBriEna, oledFlip;
+  bool boopEna, speechEna, tiltEna, bleEna, phoneEna, oledEna, sleepEna, transEna, bobEna, boopCountEna, boopLightEna, autoBriEna, oledFlip;
   int bEar,bVisor,bOled,rbSpeed,rbWidth,spMin,spMax,spTrig,boopThresh,sleepMins,transMs,boopCount,boopBase,boopShade;
   int autoBriSecs,autoBriMin,autoBriMax,autoBriDark,autoBriBright,boopMilestone;
   //Boop sass: this many boops inside sassSecs and it pulls a face at you. 0 turns it off.

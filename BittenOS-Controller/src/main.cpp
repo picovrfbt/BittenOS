@@ -382,6 +382,8 @@ SemaphoreHandle_t healthMutex = NULL;
 String healthJson = "{}";
 bool healthDirty = true;
 
+uint32_t healthEvTotal = 0;            //every event ever, so the phone can be sent the new ones
+
 bool healthEvent(const String &text, bool bad) {   //false if it was a repeat, and dropped
   //the same thing again within a minute is the same event, not a new one
   if(healthEvCount) {
@@ -390,6 +392,7 @@ bool healthEvent(const String &text, bool bad) {   //false if it was a repeat, a
   }
   healthEv[healthEvNext] = {millis(), text, bad};
   healthEvNext = (healthEvNext + 1) % HEALTH_EVENTS;
+  healthEvTotal++;
   if(healthEvCount < HEALTH_EVENTS) healthEvCount++;
   logPrint((bad ? "[E] Health: " : "[I] Health: ") + text);
   healthDirty = true;
@@ -452,6 +455,7 @@ AsyncWebSocket micWs("/mic.ws");
 //Read in micCollect(), which runs often enough that calling micWs.count() there would be wasteful;
 //micStreamPump() sets it once a pass instead.
 bool micStreamOn = false;
+bool phListen = false;                 //dictating a reply to a text: the mic goes to the phone
 
 //The app's voice stream. The app says hello every 300 ms; a peer not heard from in 1.5 s is gone,
 //so a phone that walks away or locks up stops costing anything without having to say goodbye.
@@ -860,7 +864,7 @@ void micUdpPump() {
 }
 
 void micStreamPump() {
-  bool want = (micWs.count() > 0 || micUdpAlive()) && micI2SReady && micIs("I2S");
+  bool want = (micWs.count() > 0 || micUdpAlive() || phListen) && micI2SReady && micIs("I2S");
   if(want != micStreamOn) {
     micStreamOn = want;
     micStRead = micStWrite;             //start from now, not from 256 ms of stale room noise
@@ -1371,9 +1375,60 @@ class MyCallbacks: public NimBLECharacteristicCallbacks {
     };
 } chrCallbacks;
 
+//--------------------------------//Phone alerts: the wearer's own phone, over Bluetooth
+//A phone that is not on the mask's WiFi - the one with the SIM in it - sends its calls and texts
+//here, and the button answers them. The link is the opposite of the open ffe0 one above: every
+//characteristic needs an encrypted connection, pairing needs a code that only appears on the
+//inside screen, and nothing is ever sent to any connection but the paired phone's. Someone nearby
+//can see the mask advertising, but cannot pair without being inside it, and cannot read a thing.
+//
+//Everything that arrives runs on the NimBLE task, so it is only queued here; phoneStep() in loop()
+//does the work. Fields are split by the ASCII unit separator, which no message text contains.
+#define PHONE_SVC   "8b0e0001-7a1d-4c55-9e6b-5b1d0b17e0a1"
+#define PHONE_RX    "8b0e0002-7a1d-4c55-9e6b-5b1d0b17e0a1"   //phone -> mask, the events
+#define PHONE_TX    "8b0e0003-7a1d-4c55-9e6b-5b1d0b17e0a1"   //mask -> phone, the button and health
+#define PHONE_AUDIO "8b0e0004-7a1d-4c55-9e6b-5b1d0b17e0a1"   //mask -> phone, the mic while you dictate
+#define PHONE_SEP '\x1f'
+NimBLECharacteristic *phoneTx = nullptr, *phoneAudio = nullptr;
+volatile uint16_t phoneConn = BLE_HS_CONN_HANDLE_NONE;  //the paired phone's connection, once encrypted
+volatile uint32_t phonePin = 0, phonePinAt = 0;          //the code to show while a phone pairs
+volatile bool phoneLinkedReq = false, phoneGoneReq = false;
+SemaphoreHandle_t phoneMutex = NULL;
+#define PHONE_INQ 8
+String phoneInQ[PHONE_INQ];
+uint8_t phoneInHead = 0, phoneInCount = 0;
+
+class PhoneRxCallbacks : public NimBLECharacteristicCallbacks {
+  void onWrite(NimBLECharacteristic* c, NimBLEConnInfo& connInfo) override {
+    if(!connInfo.isEncrypted()) return;  //the flags already insist on it; belt and braces
+    if(phoneConn != connInfo.getConnHandle()) { phoneConn = connInfo.getConnHandle(); phoneLinkedReq = true; }
+    String v = String(c->getValue().c_str());
+    xSemaphoreTake(phoneMutex, portMAX_DELAY);
+    if(phoneInCount == PHONE_INQ) { phoneInHead = (phoneInHead + 1) % PHONE_INQ; phoneInCount--; } //drop the oldest
+    phoneInQ[(phoneInHead + phoneInCount) % PHONE_INQ] = v;
+    phoneInCount++;
+    xSemaphoreGive(phoneMutex);
+  }
+} phoneRxCallbacks;
+
 class ServerCallbacks : public NimBLEServerCallbacks {
   void onDisconnect(NimBLEServer* pServer, NimBLEConnInfo& connInfo, int reason) override {
+      if(connInfo.getConnHandle() == phoneConn) { phoneConn = BLE_HS_CONN_HANDLE_NONE; phoneGoneReq = true; }
       NimBLEDevice::startAdvertising();
+  }
+  uint32_t onPassKeyDisplay() override {    //a phone is pairing: make a code and put it on the screen
+    uint32_t pin = esp_random() % 1000000;
+    phonePin = pin;
+    phonePinAt = millis();
+    return pin;
+  }
+  void onAuthenticationComplete(NimBLEConnInfo& connInfo) override {
+    phonePin = 0;
+    if(!connInfo.isEncrypted()) return;     //wrong code or cancelled: it simply gets nothing
+    phoneConn = connInfo.getConnHandle();
+    phoneLinkedReq = true;
+    //15-30 ms between exchanges: dictation needs about sixteen packets a second
+    pServer->updateConnParams(connInfo.getConnHandle(), 12, 24, 0, 400);
   }
 } serverCallbacks;
 
@@ -1384,9 +1439,33 @@ bool startBLE() {
   //The default 23-byte MTU leaves 20 usable bytes, which silently truncates the face list and the
   //status line. Ask for the most a phone will give us; a device that refuses just keeps the default.
   NimBLEDevice::setMTU(517);
+  //Pairing: bonded, protected against a man in the middle, LE Secure Connections. The mask can
+  //only show a code, so the phone is the one that types it in.
+  NimBLEDevice::setSecurityAuth(true, true, true);
+  NimBLEDevice::setSecurityIOCap(BLE_HS_IO_DISPLAY_ONLY);
 
   pServer = BLEDevice::createServer();
   pServer->setCallbacks(&serverCallbacks);
+  pAdvertising = NimBLEDevice::getAdvertising();
+  pAdvertising->setName(stdStr);
+
+  if(cfg.phoneEna) {
+    if(!phoneMutex) phoneMutex = xSemaphoreCreateMutex();
+    NimBLEService *ps = pServer->createService(PHONE_SVC);
+    NimBLECharacteristic *rx = ps->createCharacteristic(PHONE_RX,
+        NIMBLE_PROPERTY::WRITE | NIMBLE_PROPERTY::WRITE_ENC | NIMBLE_PROPERTY::WRITE_AUTHEN);
+    rx->setCallbacks(&phoneRxCallbacks);
+    phoneTx = ps->createCharacteristic(PHONE_TX,
+        NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_ENC | NIMBLE_PROPERTY::READ_AUTHEN | NIMBLE_PROPERTY::NOTIFY);
+    phoneAudio = ps->createCharacteristic(PHONE_AUDIO,
+        NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_ENC | NIMBLE_PROPERTY::READ_AUTHEN | NIMBLE_PROPERTY::NOTIFY);
+    ps->start();
+    pAdvertising->addServiceUUID(NimBLEUUID(PHONE_SVC));
+  }
+  if(!cfg.bleEna) {                        //phone alerts only: no open service at all
+    pAdvertising->enableScanResponse(true);
+    return pAdvertising->start(0);
+  }
 
   BLEService *pService = pServer->createService("ffe0");
 
@@ -1398,8 +1477,6 @@ bool startBLE() {
   pCharacteristic->setValue(totalAnims);
   pCharacteristic->setCallbacks(&chrCallbacks);
 
-  pAdvertising = NimBLEDevice::getAdvertising();
-  pAdvertising->setName(stdStr);
   pAdvertising->addServiceUUID(BLEUUID(pService->getUUID()));
   pAdvertising->enableScanResponse(true);
   if(!pAdvertising->start(0)) {
@@ -1909,6 +1986,7 @@ void startWiFiWeb() {
     cfg.getBool(request, "speechEna", cfg.speechEna);
     cfg.getBool(request, "tiltEna", cfg.tiltEna);
     cfg.getBool(request, "bleEna", cfg.bleEna);
+    cfg.getBool(request, "phoneEna", cfg.phoneEna);
     cfg.getBool(request, "oledEna", cfg.oledEna);
     cfg.getBool(request, "sleepEna", cfg.sleepEna);
     cfg.getBool(request, "transEna", cfg.transEna);
@@ -3617,7 +3695,7 @@ void setup() {
   startWiFiWeb();
 
   getFilesFunc();
-  if(cfg.bleEna) { //you can disable BLE in config
+  if(cfg.bleEna || cfg.phoneEna) { //you can disable BLE in config
     if(!startBLE()) {
       logPrint(F("[E] An Error has occurred while starting BLE!"));
     }
@@ -4895,6 +4973,442 @@ static void healthOverlay(uint8_t *buf) {
   if(healthAnyWarned()) healthIcon(buf, 119, 4);
 }
 
+//--------------------------------//Phone alerts: what arrives, what the button does, what the screen shows
+enum { PU_NONE, PU_PIN, PU_LINKED, PU_RING, PU_CALL, PU_DECLINED, PU_TEXT, PU_PICK, PU_LISTEN, PU_WAIT, PU_CONFIRM, PU_DONE };
+uint8_t phoneUi = PU_NONE;
+uint32_t phoneUiUntil = 0;                 //0 = stays until something moves it on
+bool phoneUiWas = false;                   //to put the normal screen back properly afterwards
+String phCallName;
+bool phCallRinging = false, phCallActive = false;
+uint32_t phCallStart = 0, phRingAt = 0;
+struct PhText { String key, from, body; bool canReply; };
+#define PH_TEXTS 6
+PhText phTexts[PH_TEXTS];                  //newest first
+int phTextCount = 0;
+String phKey, phFrom;                      //the text the screen and the button are about
+#define PH_REPLIES 8
+String phReplies[PH_REPLIES];
+int phReplyCount = 0, phPick = 0;
+String phHeard, phWaitText;
+String phDone[3];                          //title, big line, small line
+const uint8_t *phDoneIcon = nullptr;
+uint32_t phListenAt = 0, phAudRead = 0;
+uint8_t phAudSeq = 0;
+int32_t phAdPred = 0; int phAdIdx = 0;
+uint8_t phLevels[13];                      //the bars on the dictation screen
+uint32_t phHealthSent = 0;
+//button state while the phone owns the button: a shorter hold than the face button's, so answering is quick
+bool phBtnDown = false, phBtnHoldDone = false;
+uint32_t phBtnAt = 0;
+#define PH_HOLD_MS 700
+
+static const uint8_t PH_ICON_PHONE[8] = {0x60,0xE0,0xC0,0xC0,0x60,0x33,0x1F,0x0E};
+static const uint8_t PH_ICON_MAIL[8]  = {0xFF,0xC3,0xA5,0x99,0x81,0x81,0xFF,0x00};
+static const uint8_t PH_ICON_MIC[8]   = {0x18,0x3C,0x3C,0x3C,0xBD,0x42,0x3C,0x18};
+static const uint8_t PH_ICON_OK[8]    = {0x00,0x01,0x03,0x86,0xCC,0x78,0x30,0x00};
+static const uint8_t PH_ICON_X[8]     = {0x00,0xC3,0x66,0x3C,0x18,0x3C,0x66,0xC3};
+
+bool phoneLinked() { return phoneConn != BLE_HS_CONN_HANDLE_NONE && phoneTx; }
+
+void phoneSend(const String &s) {
+  if(!phoneLinked()) return;
+  phoneTx->notify((const uint8_t *)s.c_str(), s.length(), phoneConn);
+}
+
+static void phoneShow(uint8_t ui, uint32_t forMs) {
+  phoneUi = ui;
+  phoneUiUntil = forMs ? millis() + forMs : 0;
+}
+
+static void phoneDoneScreen(const uint8_t *icon, const String &title, const String &big, const String &small, uint32_t ms) {
+  phDoneIcon = icon; phDone[0] = title; phDone[1] = big; phDone[2] = small;
+  phoneShow(PU_DONE, ms);
+}
+
+static int phTextFind(const String &key) {
+  for(int i = 0; i < phTextCount; i++) if(phTexts[i].key == key) return i;
+  return -1;
+}
+static void phTextRemove(const String &key) {
+  int i = phTextFind(key);
+  if(i < 0) return;
+  for(; i < phTextCount - 1; i++) phTexts[i] = phTexts[i + 1];
+  phTextCount--;
+}
+
+//--- dictation: the mic, squeezed to IMA ADPCM (four bits a sample) so it fits down Bluetooth
+static const int16_t adStep[89] = {7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,
+  107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,
+  1552,1707,1878,2066,2272,2499,2749,3024,3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,
+  12635,13899,15289,16818,18500,20350,22385,24623,27086,29794,32767};
+static const int8_t adIdx[16] = {-1,-1,-1,-1,2,4,6,8,-1,-1,-1,-1,2,4,6,8};
+static uint8_t adEnc(int16_t s) {
+  int step = adStep[phAdIdx], diff = s - phAdPred, delta = step >> 3;
+  uint8_t code = 0;
+  if(diff < 0) { code = 8; diff = -diff; }
+  if(diff >= step) { code |= 4; diff -= step; delta += step; }
+  step >>= 1; if(diff >= step) { code |= 2; diff -= step; delta += step; }
+  step >>= 1; if(diff >= step) { code |= 1; delta += step; }
+  phAdPred += (code & 8) ? -delta : delta;
+  phAdPred = constrain(phAdPred, -32768, 32767);
+  phAdIdx = constrain(phAdIdx + adIdx[code], 0, 88);
+  return code;
+}
+
+static void phoneListenStart() {
+  if(!micIs("I2S")) { phoneDoneScreen(PH_ICON_X, "CAN'T LISTEN", "Mic", "needs the digital mic", 4000); return; }
+  if(!micI2SReady) { phoneDoneScreen(PH_ICON_X, "CAN'T LISTEN", "Mic", "is not working", 4000); return; }
+  phListen = true;
+  phListenAt = millis();
+  phAudRead = micStWrite;
+  phAdPred = 0; phAdIdx = 0; phAudSeq = 0;
+  memset(phLevels, 0, sizeof(phLevels));
+  phoneSend(String("listen") + PHONE_SEP + phKey);
+  phoneShow(PU_LISTEN, 0);
+  logPrint(F("[I] Phone: listening for a reply"));
+}
+static void phoneListenStop(bool keep) {
+  if(!phListen) return;
+  phListen = false;
+  if(keep) { phoneSend("stop"); phWaitText = "Working it out..."; phoneShow(PU_WAIT, 15000); }
+  else phoneSend("cancel");
+}
+
+//Sends what the mic has gathered. Packet: sequence, the encoder's starting state (so a lost packet
+//costs only itself), then two samples a byte, low nibble first.
+static void phoneAudioPump() {
+  if(!phListen) return;
+  if(!phoneLinked() || !phoneAudio) { phListen = false; return; }
+  if(millis() - phListenAt > 20000) { phoneListenStop(true); return; }   //nobody talks for that long
+  uint32_t lag = micStWrite - phAudRead;
+  if(lag > 8000) { phAudRead = micStWrite - 1000; lag = 1000; }          //half a second behind: skip on
+  int mtu = pServer->getPeerInfoByHandle(phoneConn).getMTU();
+  int bytes = constrain(mtu - 3 - 4, 20, 500);
+  uint32_t per = bytes * 2;
+  static uint8_t pkt[504];
+  for(int guard = 0; guard < 3 && lag >= per; guard++) {
+    pkt[0] = phAudSeq;
+    pkt[1] = phAdPred & 0xFF; pkt[2] = (phAdPred >> 8) & 0xFF; pkt[3] = phAdIdx;
+    int32_t savePred = phAdPred; int saveIdx = phAdIdx;
+    int peak = 0;
+    for(uint32_t k = 0; k < per; k += 2) {
+      int16_t a = micStRing[(phAudRead + k) % MICST_RING], b = micStRing[(phAudRead + k + 1) % MICST_RING];
+      peak = max(peak, max(abs((int)a), abs((int)b)));
+      pkt[4 + k / 2] = adEnc(a) | (adEnc(b) << 4);
+    }
+    if(!phoneAudio->notify(pkt, 4 + bytes, phoneConn)) { phAdPred = savePred; phAdIdx = saveIdx; return; } //full: try again next pass
+    phAudSeq++;
+    phAudRead += per;
+    lag -= per;
+    memmove(phLevels, phLevels + 1, sizeof(phLevels) - 1);
+    phLevels[sizeof(phLevels) - 1] = (uint8_t)min(16, peak / 600);
+  }
+}
+
+//--- what the phone said
+static void phoneHandle(const String &msg) {
+  String f[10]; int n = 0, from = 0;
+  for(int i = 0; i <= (int)msg.length() && n < 10; i++) {
+    if(i == (int)msg.length() || msg[i] == PHONE_SEP) { f[n++] = msg.substring(from, i); from = i + 1; }
+  }
+  if(!n) return;
+  char t = f[0].length() == 1 ? f[0][0] : 0;
+  switch(t) {
+    case 'C':                                     //C name: ringing
+      phCallName = f[1]; phCallRinging = true; phCallActive = false; phRingAt = millis();
+      if(phListen) phoneListenStop(false);
+      phoneShow(PU_RING, 0);
+      logPrint("[I] Phone: call from " + phCallName);
+      break;
+    case 'A':                                     //A name seconds: on a call (answered here or on the phone)
+      phCallName = f[1]; phCallRinging = false; phCallActive = true;
+      phCallStart = millis() - (uint32_t)f[2].toInt() * 1000UL;
+      if(phoneUi == PU_RING || phoneUi == PU_NONE) phoneShow(PU_CALL, 6000);
+      break;
+    case 'E':                                     //E: the call is over
+      phCallRinging = phCallActive = false;
+      if(phoneUi == PU_RING || phoneUi == PU_CALL) phoneShow(PU_NONE, 0);
+      break;
+    case 'T': {                                   //T key from body canReply: a text
+      phTextRemove(f[1]);
+      if(phTextCount == PH_TEXTS) phTextCount--;
+      for(int i = phTextCount; i > 0; i--) phTexts[i] = phTexts[i - 1];
+      phTexts[0] = {f[1], f[2], f[3], f[4] == "1"};
+      phTextCount++;
+      uint8_t u = phoneUi;
+      if(u == PU_NONE || u == PU_TEXT || u == PU_DONE || u == PU_LINKED || u == PU_CALL) {
+        phKey = f[1]; phFrom = f[2];
+        phoneShow(PU_TEXT, 10000);
+      }
+      logPrint("[I] Phone: text from " + f[2]);
+      break;
+    }
+    case 'X':                                     //X key: read or cleared on the phone
+      phTextRemove(f[1]);
+      if(phoneUi == PU_TEXT && phKey == f[1]) phoneShow(PU_NONE, 0);
+      break;
+    case 'R':                                     //R reply reply...: the quick replies
+      phReplyCount = 0;
+      for(int i = 1; i < n && phReplyCount < PH_REPLIES; i++) if(f[i].length()) phReplies[phReplyCount++] = f[i];
+      break;
+    case 'S':                                     //S text: what it heard
+      if(phoneUi == PU_WAIT || phoneUi == PU_LISTEN) {
+        phListen = false;
+        phHeard = f[1];
+        phoneShow(PU_CONFIRM, 30000);
+      }
+      break;
+    case 'F':                                     //F reason: something went wrong on the phone
+      phListen = false;
+      phoneDoneScreen(PH_ICON_X, "DIDN'T WORK", "", f[1], 5000);
+      break;
+    case 'K':                                     //K to text: a reply went
+      phTextRemove(phKey);
+      phoneDoneScreen(PH_ICON_OK, "SENT", "to " + f[1], f[2], 3000);
+      break;
+  }
+}
+
+//--- the button, while the phone has something to say. Returns true if it used the press.
+bool phoneWantsButton() { return phoneUi != PU_NONE || phCallRinging || phCallActive; }  //on a call, a press brings the call back up
+
+void phoneButton(bool hold) {
+  switch(phoneUi) {
+    case PU_RING:
+      if(hold) { phoneSend("decline"); phCallRinging = false; phoneDoneScreen(PH_ICON_X, "DECLINED", phCallName, "sending your auto-text", 4000); }
+      else     { phoneSend("answer"); phCallRinging = false; phCallActive = true; phCallStart = millis(); phoneShow(PU_CALL, 6000); }
+      break;
+    case PU_CALL:
+      if(hold) { phoneSend("hangup"); phCallActive = false; phoneDoneScreen(PH_ICON_PHONE, "CALL ENDED", phCallName, "", 2500); }
+      else phoneShow(PU_NONE, 0);
+      break;
+    case PU_TEXT: {
+      int i = phTextFind(phKey);
+      bool can = i >= 0 && phTexts[i].canReply;
+      if(!can) { phoneShow(PU_NONE, 0); break; }
+      if(hold) phoneListenStart();
+      else if(phReplyCount) { phPick = 0; phoneShow(PU_PICK, 20000); }
+      else phoneListenStart();                    //no quick replies set up: speaking is the only way
+      break;
+    }
+    case PU_PICK:
+      if(hold) {
+        phoneSend(String("reply") + PHONE_SEP + phKey + PHONE_SEP + phReplies[phPick]);
+        phWaitText = "Sending..."; phoneShow(PU_WAIT, 10000);
+      } else { phPick = (phPick + 1) % max(1, phReplyCount); phoneShow(PU_PICK, 20000); }
+      break;
+    case PU_LISTEN: phoneListenStop(true); break;
+    case PU_WAIT: phoneSend("cancel"); phoneShow(PU_NONE, 0); break;
+    case PU_CONFIRM:
+      if(hold) { phoneSend("cancel"); phoneShow(PU_NONE, 0); }
+      else {
+        phoneSend(String("say") + PHONE_SEP + phKey + PHONE_SEP + phHeard);
+        phWaitText = "Sending..."; phoneShow(PU_WAIT, 10000);
+      }
+      break;
+    default:
+      if(phCallRinging) { phoneShow(PU_RING, 0); break; }   //the alert was dismissed but it still rings
+      if(phCallActive) { phoneShow(PU_CALL, 6000); break; }
+      phoneShow(PU_NONE, 0);
+  }
+}
+
+//Called from the face button's read: takes the press over entirely while the phone wants it
+bool phoneButtonStep(bool pressed, bool released) {
+  if(!phoneWantsButton() && !phBtnDown) return false;
+  if(pressed) { phBtnDown = true; phBtnHoldDone = false; phBtnAt = millis(); }
+  if(phBtnDown && !phBtnHoldDone && millis() - phBtnAt >= PH_HOLD_MS) { phBtnHoldDone = true; phoneButton(true); }
+  if(released && phBtnDown) { phBtnDown = false; if(!phBtnHoldDone) phoneButton(false); }
+  return true;
+}
+
+void phoneStep() {
+  if(!cfg.phoneEna || !phoneMutex) return;
+  if(phonePin && phoneUi != PU_PIN) phoneShow(PU_PIN, 60000);
+  if(phoneUi == PU_PIN && !phonePin) phoneShow(PU_NONE, 0);
+  if(phoneLinkedReq) {
+    phoneLinkedReq = false;
+    phHealthSent = healthEvTotal;               //what happened before it linked is not news
+    if(phonePinAt && millis() - phonePinAt < 120000) phoneDoneScreen(PH_ICON_OK, "PHONE PAIRED", "Linked", "calls and texts come here", 4000);
+    phonePinAt = 0;
+    logPrint(F("[I] Phone: linked"));
+  }
+  if(phoneGoneReq) {
+    phoneGoneReq = false;
+    phListen = false; phCallRinging = phCallActive = false;
+    if(phoneUi != PU_DONE && phoneUi != PU_NONE) phoneShow(PU_NONE, 0);
+    logPrint(F("[I] Phone: link lost"));
+  }
+  for(int guard = 0; guard < 4; guard++) {
+    String m;
+    xSemaphoreTake(phoneMutex, portMAX_DELAY);
+    bool got = phoneInCount > 0;
+    if(got) { m = phoneInQ[phoneInHead]; phoneInQ[phoneInHead] = ""; phoneInHead = (phoneInHead + 1) % PHONE_INQ; phoneInCount--; }
+    xSemaphoreGive(phoneMutex);
+    if(!got) break;
+    phoneHandle(m);
+  }
+  if(phCallRinging && millis() - phRingAt > 90000) { phCallRinging = false; if(phoneUi == PU_RING) phoneShow(PU_NONE, 0); }
+  if(phoneUiUntil && millis() >= phoneUiUntil) {
+    if(phoneUi == PU_LISTEN) phoneListenStop(false);
+    phoneShow(phCallRinging ? PU_RING : PU_NONE, 0);
+  }
+  phoneAudioPump();
+  //health problems go to the phone too, so they reach someone even off the WiFi
+  if(phoneLinked() && phHealthSent < healthEvTotal) {
+    uint32_t fresh = min(healthEvTotal - phHealthSent, (uint32_t)healthEvCount);
+    for(int i = fresh - 1; i >= 0; i--) {
+      HealthEvent &e = healthEv[(healthEvNext + HEALTH_EVENTS - 1 - i) % HEALTH_EVENTS];
+      phoneSend(String("health") + PHONE_SEP + (e.bad ? "1" : "0") + PHONE_SEP + e.text);
+    }
+    phHealthSent = healthEvTotal;
+  }
+}
+
+//--- the screens
+static void phIcon(uint8_t *buf, const uint8_t *ic, int x, int y) {
+  for(int r = 0; r < 8; r++) for(int c = 0; c < 8; c++) if(ic[r] & (0x80 >> c)) healthPx(buf, x + c, y + r, true);
+}
+static void phCenter(uint8_t *buf, const String &s, int y, uint8_t size) {
+  screenDrawText(buf, s, (128 - screenTextWidth(s, size)) / 2, y, size);
+}
+static void phHeader(uint8_t *buf, const uint8_t *ic, const String &title, const String &right) {
+  phIcon(buf, ic, 1, 4);
+  screenDrawText(buf, title, 13, 4, 1);
+  if(right.length()) screenDrawText(buf, right, 127 - screenTextWidth(right, 1), 4, 1);
+}
+//Word wrap into at most maxLines lines; the last one ends in ... if the text did not fit
+static int phWrap(const String &s, int width, uint8_t size, String *out, int maxLines) {
+  int lines = 0; String line, word;
+  String text = s + " ";
+  for(int i = 0; i < (int)text.length() && lines < maxLines; i++) {
+    char ch = text[i];
+    if(ch != ' ' && ch != '\n') { word += ch; continue; }
+    String t = line.length() ? line + " " + word : word;
+    if(screenTextWidth(t, size) <= width) line = t;
+    else {
+      if(line.length()) out[lines++] = line;
+      line = word;
+      while(screenTextWidth(line, size) > width && line.length() > 1 && lines < maxLines) { //one long word: break it
+        int k = line.length() - 1;
+        while(k > 1 && screenTextWidth(line.substring(0, k), size) > width) k--;
+        out[lines++] = line.substring(0, k);
+        line = line.substring(k);
+      }
+    }
+    word = "";
+    if(ch == '\n' && lines < maxLines) { if(line.length()) out[lines++] = line; line = ""; }
+  }
+  bool cut = lines >= maxLines && line.length();
+  if(lines < maxLines && line.length()) out[lines++] = line;
+  if(cut || (lines == maxLines && word.length())) {
+    String &l = out[maxLines - 1];
+    while(l.length() && screenTextWidth(l + "...", size) > width) l.remove(l.length() - 1);
+    l += "...";
+  }
+  return lines;
+}
+
+static void phoneDraw(uint8_t *buf) {
+  memset(buf, 0, 1024);
+  String L[3];
+  switch(phoneUi) {
+    case PU_PIN: {
+      phHeader(buf, PH_ICON_PHONE, "PAIR A PHONE", "");
+      char pin[8]; snprintf(pin, sizeof(pin), "%03lu %03lu", (unsigned long)(phonePin / 1000), (unsigned long)(phonePin % 1000));
+      phCenter(buf, pin, 22, 2);
+      phCenter(buf, "type this code", 44, 1);
+      phCenter(buf, "on the phone", 55, 1);
+      break;
+    }
+    case PU_RING:
+      phHeader(buf, PH_ICON_PHONE, "INCOMING CALL", "");
+      phCenter(buf, phCallName, 22, screenTextWidth(phCallName, 2) <= 126 ? 2 : 1);
+      phCenter(buf, "press: answer", 44, 1);
+      phCenter(buf, "hold: decline", 55, 1);
+      break;
+    case PU_CALL: {
+      uint32_t s = (millis() - phCallStart) / 1000;
+      char tm[12]; snprintf(tm, sizeof(tm), "%lu:%02lu", (unsigned long)(s / 60), (unsigned long)(s % 60));
+      phHeader(buf, PH_ICON_PHONE, "ON CALL", tm);
+      phCenter(buf, phCallName, 22, screenTextWidth(phCallName, 2) <= 126 ? 2 : 1);
+      phCenter(buf, "press: hide", 44, 1);
+      phCenter(buf, "hold: hang up", 55, 1);
+      break;
+    }
+    case PU_TEXT: {
+      int i = phTextFind(phKey);
+      if(i < 0) break;
+      PhText &t = phTexts[i];
+      String more = phTextCount > 1 ? "+" + String(phTextCount - 1) : "";
+      int room = 127 - 13 - (more.length() ? screenTextWidth(more, 1) + 4 : 0);
+      phIcon(buf, PH_ICON_MAIL, 1, 4);
+      if(screenTextWidth(t.from, 2) <= room) screenDrawText(buf, t.from, 13, 0, 2);
+      else { String n[1]; phWrap(t.from, room, 1, n, 1); screenDrawText(buf, n[0], 13, 4, 1); }
+      if(more.length()) screenDrawText(buf, more, 127 - screenTextWidth(more, 1), 4, 1);
+      int lines = phWrap(t.body, 126, 1, L, 3);
+      for(int k = 0; k < lines; k++) screenDrawText(buf, L[k], 1, 19 + k * 10, 1);
+      phCenter(buf, t.canReply ? (phReplyCount ? "press:reply hold:speak" : "press: speak a reply") : "press: dismiss", 55, 1);
+      break;
+    }
+    case PU_PICK: {
+      String hdr = "REPLY TO " + phFrom;
+      String cnt = String(phPick + 1) + "/" + String(phReplyCount);
+      String h[1]; phWrap(hdr, 127 - 13 - screenTextWidth(cnt, 1) - 4, 1, h, 1);
+      phHeader(buf, PH_ICON_MAIL, h[0], cnt);
+      String r = phReplyCount ? phReplies[phPick] : String("");
+      String big[3];
+      int lines = phWrap(r, 126, 2, big, 3);
+      if(lines == 1) phCenter(buf, big[0], 22, 2);
+      else if(lines == 2) { phCenter(buf, big[0], 17, 2); phCenter(buf, big[1], 33, 2); }
+      else { lines = phWrap(r, 126, 1, L, 3); for(int k = 0; k < lines; k++) phCenter(buf, L[k], 18 + k * 9, 1); }
+      phCenter(buf, "press: next", 44, 1);
+      phCenter(buf, "hold: send", 55, 1);
+      break;
+    }
+    case PU_LISTEN:
+      phHeader(buf, PH_ICON_MIC, "SPEAK YOUR REPLY", "");
+      for(int i = 0; i < (int)sizeof(phLevels); i++) {
+        int h = max(1, (int)phLevels[i]), x = 25 + i * 6;
+        for(int y = 34 - h; y < 34 + h; y++) for(int c = 0; c < 4; c++) healthPx(buf, x + c, y, true);
+      }
+      phCenter(buf, "press when done", 55, 1);
+      break;
+    case PU_WAIT:
+      phHeader(buf, PH_ICON_MAIL, "ONE MOMENT", "");
+      phCenter(buf, phWaitText, 28, 1);
+      phCenter(buf, "press: cancel", 55, 1);
+      break;
+    case PU_CONFIRM: {
+      phHeader(buf, PH_ICON_MIC, "SEND THIS?", "");
+      int lines = phWrap(phHeard.length() ? phHeard : String("(heard nothing)"), 126, 1, L, 3);
+      for(int k = 0; k < lines; k++) phCenter(buf, L[k], 18 + k * 9, 1);
+      phCenter(buf, "press: send", 46, 1);
+      phCenter(buf, "hold: cancel", 56, 1);
+      break;
+    }
+    case PU_DONE:
+    case PU_LINKED: {
+      phHeader(buf, phDoneIcon ? phDoneIcon : PH_ICON_OK, phDone[0], "");
+      if(phDone[1].length()) phCenter(buf, phDone[1], 22, screenTextWidth(phDone[1], 2) <= 126 ? 2 : 1);
+      int lines = phWrap(phDone[2], 126, 1, L, 2);
+      for(int k = 0; k < lines; k++) phCenter(buf, L[k], (phDone[1].length() ? 44 : 26) + k * 10, 1);
+      break;
+    }
+  }
+}
+
+//On the normal screen: an envelope while texts wait unread, and a handset during a call
+static void phoneCorner(uint8_t *buf) {
+  const uint8_t *ic = phCallActive ? PH_ICON_PHONE : (phTextCount ? PH_ICON_MAIL : nullptr);
+  if(!ic) return;
+  int x = healthAnyWarned() ? 108 : 119;
+  for(int r = -1; r < 9; r++) for(int c = -1; c < 9; c++) healthPx(buf, x + c, 4 + r, false);
+  phIcon(buf, ic, x, 4);
+}
+
+void screenPush();
+
 void screenTick() {
   if(slotActive) return;                   //the slot machine draws the screen itself while it spins
   if(screenReloadReq) {                    //a new layout was just saved from the designer
@@ -4922,6 +5436,22 @@ void screenTick() {
     }
   }
   if(!cfg.oledEna || !oledInitDone) return;
+  if(phoneUi != PU_NONE) {                 //a call, a text, a pairing code: over everything else
+    if(millis() - lastScreenDraw < 150) return;
+    lastScreenDraw = millis();
+    phoneDraw(screenBuf);
+    if(!phoneUiWas) screenPrevValid = false;
+    phoneUiWas = true;
+    screenPush();
+    return;
+  }
+  if(phoneUiWas) {                         //it just went: the normal screen has to come back whole
+    phoneUiWas = false;
+    screenPrevValid = false;
+    raveScreenDrawn = false;
+    lastScreenDraw = 0;
+    if(!screenHasLayout()) oledFlipReq = true;   //the original screen only redraws itself when told to
+  }
   if(raveActive) {                         //RAVE MODE: drawn once, then nothing until it stops
     if(!raveScreenDrawn) raveScreen();
     return;
@@ -5015,6 +5545,11 @@ void screenTick() {
 
   screenRender(screenBuf, d, page);
   healthOverlay(screenBuf);
+  phoneCorner(screenBuf);
+  screenPush();
+}
+
+void screenPush() {
   //Only the rows that actually changed go down the wire. A whole-screen push is about 30 ms of
   //blocked I2C, and the panels are drawn from this same loop, so pushing all of it for a redraw
   //that moved one line of text shows up in the face as a stutter.
@@ -5551,6 +6086,10 @@ void loop() {
   //--------------------------------//Single button: each of short press, double press and hold does
   //whatever Settings says. Defaults are what the button always did: short = next face, hold = displays.
   hwBtn.loop();
+  if(phoneButtonStep(hwBtn.isPressed(), hwBtn.isReleased())) {   //a call or a text has the button
+    btnHeld = false;
+    btnWaitingSingle = false;
+  } else {
   if(hwBtn.isPressed()) {
     btnPressTime = millis();
     btnHeld = true;
@@ -5598,6 +6137,7 @@ void loop() {
     btnWaitingSingle = false;
     doButtonAction(cfg.btnShort, cfg.btnShortFace, cfg.btnShortPhrase);
   }
+  }
 
   //--------------------------------//Look for the boop sensor, Boop switched on or not.
   //setup() starts it either way so the reading can be checked while calibrating, so the retry
@@ -5623,6 +6163,7 @@ void loop() {
   }
 
   healthStep();
+  phoneStep();
   i2cScanStep();
   if(i2cFresh) { //a sensor that has stopped answering is marked missing, so the retries restart it
     i2cFresh = false;
@@ -5980,7 +6521,9 @@ void loop() {
     int b = rmtBtnReq;
     uint8_t ev = rmtEvtReq;
     rmtBtnReq = -1;
-    if(b >= 0 && b < 3) {
+    if(b >= 0 && b < 3 && phoneWantsButton()) {
+      phoneButton(ev == RMT_EV_HOLD);    //any remote button answers, replies or sends too
+    } else if(b >= 0 && b < 3) {
       if(ev == RMT_EV_HOLD)        doButtonAction(cfg.rmtHAct[b], cfg.rmtHFace[b], cfg.rmtHPhrase[b]);
       else if(ev == RMT_EV_DOUBLE) doButtonAction(cfg.rmtDAct[b], cfg.rmtDFace[b], cfg.rmtDPhrase[b]);
       else                         doButtonAction(cfg.rmtAct[b], cfg.rmtFace[b], cfg.rmtPhrase[b]);

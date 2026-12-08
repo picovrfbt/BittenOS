@@ -25,6 +25,7 @@ void Config::setDefault() {
   speechEna = true;
   tiltEna = false;
   bleEna = false;
+  phoneEna = false;
   oledEna = false;
   bEar = 60;
   bVisor = 5;
@@ -162,6 +163,7 @@ bool Config::save() {
   doc["speechEna"] = speechEna;
   doc["tiltEna"] = tiltEna;
   doc["bleEna"] = bleEna;
+  doc["phoneEna"] = phoneEna;
   doc["oledEna"] = oledEna;
   doc["bEar"] = bEar;
   doc["bVisor"] = bVisor;
@@ -362,6 +364,7 @@ bool Config::load() {
   speechEna = doc["speechEna"].as<bool>();
   tiltEna = doc["tiltEna"].as<bool>();
   bleEna = doc["bleEna"].as<bool>();
+  phoneEna = doc["phoneEna"] | false;     //older settings files have no such key
   oledEna = doc["oledEna"].as<bool>();
   bEar = doc["bEar"].as<int>();
   bVisor = doc["bVisor"].as<int>();
