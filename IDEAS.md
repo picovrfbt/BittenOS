@@ -426,3 +426,8 @@ going back on, and the fan curve idea went with it. GPIO 13 is free.
       buttons, instant, no pairing). ESP-NOW is the better mask remote.
 - [ ] **INA219 power monitor** — real watts on the System tab, and a sane ceiling for
       auto-brightness's Highest setting. The OLED code already has a slot for it.
+- [ ] **Settings menu on the inside screen** — a "Settings menu" button action (e.g. hold 3 s, or
+      remote C double). Press = down, hold = change/open, double = back; numbers edit in place;
+      saves on leaving, closes after 20 s. Brightness, auto-bright, face rotation, sensors, sleep,
+      lights, phone alerts, restart. Typing (WiFi, phrases) stays in the app. Firmware only, ~300
+      lines. Clickable sketch in the mask's real font: Claude artifact "Inside-screen settings".
