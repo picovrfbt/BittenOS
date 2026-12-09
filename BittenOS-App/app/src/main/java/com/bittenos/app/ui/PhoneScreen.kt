@@ -29,12 +29,18 @@ import com.bittenos.app.MaskNotifyService
 import com.bittenos.app.PhoneLink
 import kotlinx.coroutines.delay
 
-/** Phone alerts: pairing this phone with the mask, what it sends, and the quick replies. */
+/** The full app's side of Phone alerts: the mask's switch. The rest lives in BittenOS Link. */
 @Composable
-fun PhoneScreen() {
+fun MaskPhoneSide() {
     HudColumn {
         Crumb("008", "Phone alerts")
-        PhonePanels()
+        Panel("01", "Calls and texts from your personal phone") {
+            Note("Your personal phone (the one with your SIM) sends its calls and texts to the inside screen over Bluetooth, and the mask's button answers and replies. That phone uses its own app, BittenOS Link, which also has a few mask controls.")
+            Gap(6)
+            CfgToggle("phoneEna", "Phone alerts on the mask", "Lets BittenOS Link pair. Switch on, then restart the mask once.")
+            Hint("Install BittenOS Link on the personal phone from the same GitHub releases as this app, then pair it from there.",
+                Modifier.padding(top = 8.dp))
+        }
     }
 }
 
@@ -90,14 +96,7 @@ fun ColumnScope.PhonePanels(afterLink: @Composable () -> Unit = {}) {
                     HudButton("Forget the mask", { PhoneLink.forget() }, Modifier.weight(1f), BtnKind.Danger)
                 }
             }
-            val personal by com.bittenos.app.AppPrefs.personal.collectAsState()
-            SetRow("Personal phone", "The app opens here, with small mask controls over Bluetooth. Off: the full mask app.") {
-                HudToggle(personal, { com.bittenos.app.AppPrefs.setPersonal(it); Nav.home() })
-            }
-            if (online()) {
-                Gap(6)
-                CfgToggle("phoneEna", "Phone alerts on the mask", "The mask's side of it. Switch on, then restart the mask once.")
-            } else Hint("The mask's side is a switch too: Phone alerts, on the mask's web page, or on this page while this phone is on the mask's WiFi. Then restart the mask once.",
+            Hint("The mask's side is a switch too: Phone alerts, in the BittenOS app on the mask's phone or on the mask's web page. Then restart the mask once.",
                 Modifier.padding(top = 8.dp))
         }
 

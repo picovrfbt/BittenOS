@@ -1,4 +1,4 @@
-import java.util.zip.ZipEntry
+﻿import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 plugins {
@@ -20,6 +20,13 @@ android {
         versionCode = (v["code"] as Number).toInt()
         versionName = v["name"].toString()
     }
+    // Two apps from one source: the full app for the mask's own phone, and BittenOS Link for the
+    // personal phone (its calls and texts to the mask, and a few mask controls, over Bluetooth)
+    flavorDimensions += "role"
+    productFlavors {
+        create("mask") { dimension = "role" }
+        create("link") { dimension = "role"; applicationIdSuffix = ".link" }
+    }
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -32,7 +39,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
 }
 
 dependencies {
@@ -51,7 +58,7 @@ dependencies {
 // if the firmware is older than its source, so a stale firmware never ships.
 val maskRoot = rootProject.file("../BittenOS-Controller")
 val maskOut = layout.buildDirectory.dir("generated/maskAssets")
-val bundleMask = tasks.register("bundleMask") {
+val bundleMask = tasks.register("packMaskUpdate") {
     val fw = File(maskRoot, ".pio/build/esp32-s3/firmware.bin")
     val data = File(maskRoot, "data")
     val ver = File(maskRoot, "src/version.h")
@@ -82,5 +89,6 @@ val bundleMask = tasks.register("bundleMask") {
         println("Bundled mask v$name ($code)")
     }
 }
-android.sourceSets.getByName("main").assets.srcDir(maskOut)
-tasks.named("preBuild") { dependsOn(bundleMask) }
+// Only the full app carries the mask update; Link never updates the mask
+android.sourceSets.getByName("mask").assets.srcDir(maskOut)
+tasks.named { it.startsWith("preMask") && it.endsWith("Build") }.configureEach { dependsOn(bundleMask) }

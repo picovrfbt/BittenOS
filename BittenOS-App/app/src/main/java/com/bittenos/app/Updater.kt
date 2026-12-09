@@ -99,7 +99,7 @@ object Updater {
                     ?: return@withContext State.Failed("No app releases on GitHub yet")
                 val assets = best.getJSONArray("assets")
                 val apk = (0 until assets.length()).map { assets.getJSONObject(it) }
-                    .firstOrNull { it.optString("name").endsWith(".apk") }
+                    .firstOrNull { it.optString("name") == Role.apkName }
                     ?: return@withContext State.Failed("The newest release has no APK attached")
                 val log = JSONArray(text(net, "https://api.github.com/repos/$REPO/commits?sha=$BRANCH&path=$DIR&per_page=12"))
                 val changes = (0 until log.length()).map { i ->

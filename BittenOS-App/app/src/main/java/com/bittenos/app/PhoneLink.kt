@@ -80,6 +80,8 @@ object PhoneLink {
     /** Its faces, as file names */
     val faces = MutableStateFlow<List<String>>(emptyList())
     private val facesIn = mutableListOf<String>()
+    /** Faces the button, the remote and Next pass over */
+    val skip = MutableStateFlow<Set<String>>(emptySet())
 
     /** Dictation audio from the mask's mic */
     @Volatile var onAudio: ((ByteArray) -> Unit)? = null
@@ -292,6 +294,7 @@ object PhoneLink {
                 facesIn += f[3].split(';').filter { it.isNotBlank() }
                 if (f[2] == "1") faces.value = facesIn.sorted()
             }
+            "skip" -> skip.value = f.getOrNull(1)?.split(';')?.filter { it.isNotBlank() }?.toSet() ?: emptySet()
             else -> onEvent?.invoke(f)
         }
     }

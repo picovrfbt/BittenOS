@@ -95,9 +95,9 @@ fun AppScreen() {
     HudTheme(accent.color) {
         val link by MaskLink.state.collectAsState()
         val route = Nav.stack.last()
-        val personal by AppPrefs.personal.collectAsState()
+        val personal = com.bittenos.app.Role.link
         val host = (link as? MaskLink.State.Connected)?.host
-        LaunchedEffect(host) {
+        if (!personal) LaunchedEffect(host) {
             // A new connection: read the real settings and the faces once
             if (host != null) { Cfg.load(); Faces.refresh() }
         }
@@ -106,8 +106,10 @@ fun AppScreen() {
             if (route.startsWith("web:")) WebPage(route.removePrefix("web:"))
             else Column(Modifier.fillMaxSize()) {
                 if (personal) PersonalTop() else Top(link)
-                WaitingBar(link is MaskLink.State.Connected)
-                HealthBar(link is MaskLink.State.Connected)
+                if (!personal) {
+                    WaitingBar(link is MaskLink.State.Connected)
+                    HealthBar(link is MaskLink.State.Connected)
+                }
                 // Pages slide a little and fade: forward from the right, back from the left
                 AnimatedContent(route, Modifier.weight(1f), transitionSpec = {
                     val d = if (Nav.forward) 1 else -1
@@ -129,7 +131,7 @@ fun AppScreen() {
                         "update" -> UpdateScreen()
                         "rave" -> RaveScreen()
                         "sounds" -> SoundsScreen()
-                        "phone" -> PhoneScreen()
+                        "phone" -> MaskPhoneSide()
                         else -> if (personal) PersonalHome() else HomeScreen(link)
                     }
                   }
@@ -137,7 +139,7 @@ fun AppScreen() {
             }
             ToastHost(Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp))
         }
-        ConflictSheet()
+        if (!personal) ConflictSheet()
     }
 }
 
@@ -235,6 +237,7 @@ private fun FacesPanel(conn: MaskLink.State.Connected?, s: JSONObject) {
     val current = picked ?: onMask
     var held by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf<String?>(null) }
+    val skipList = Cfg.str("faceSkip").split(';')
     Panel("01", "Faces", Modifier.animateContentSize(tween(220)), trailing = { Mono("HOLD A FACE FOR OPTIONS", color = Hud.Faint, size = 9.sp) }) {
         if (faces.isEmpty()) Note(if (conn == null) "No faces seen yet. Join the mask's WiFi and they appear here." else "Loading faces…")
         // Away: the faces stay visible (the last ones seen) but read as asleep
@@ -271,6 +274,8 @@ private fun FacesPanel(conn: MaskLink.State.Connected?, s: JSONObject) {
                             if (on) Box(Modifier.background(a, RoundedCornerShape(1.dp)).padding(horizontal = 3.dp)) {
                                 Mono("ON", color = onAccent(a), size = 8.sp)
                             }
+                            // Left out of the button's and remote's rotation (hold the face to change it)
+                            else if (f in skipList) Mono("SKIP", color = Hud.Faint, size = 8.sp)
                         }
                     }
                 }
@@ -508,7 +513,7 @@ private val MENU = listOf(
     Triple("lights", "Lights & screen", "Cheeks · auto-bright · status screen"),
     Triple("sensors", "Sensors & behaviour", "Boop · tilt · face changes · sleep · startup"),
     Triple("buttons", "Buttons & remote", "Presses · next face order · ESP-NOW remote"),
-    Triple("phone", "Phone alerts", "Your calls and texts on the inside screen"),
+    Triple("phone", "Phone alerts", "Your personal phone's calls and texts · BittenOS Link"),
     Triple("system", "System & network", "Status · update · mask WiFi · this app"),
 )
 // Rave is the button at the top; the soundboard opens from home

@@ -20,12 +20,15 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         AppPrefs.init(this)
-        MaskLink.start(this)              // first: the others read what it kept from last time
-        Cfg.init()
-        Faces.init(this)
-        Soundboard.init(this)
-        PhoneLink.init(this)
-        PhoneLink.start(this)       // for pairing from the app; the notification listener keeps it going after
+        if (Role.link) {
+            PhoneLink.init(this)
+            PhoneLink.start(this)       // for pairing from the app; the notification listener keeps it going after
+        } else {
+            MaskLink.start(this)              // first: the others read what it kept from last time
+            Cfg.init()
+            Faces.init(this)
+            Soundboard.init(this)
+        }
         volumeControlStream = AudioManager.STREAM_MUSIC     // the volume buttons set the voice level
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -64,12 +67,12 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         // Started while the app is on screen: Android won't allow it from the background.
-        if (AppPrefs.screenOff.value) AwakeService.start(this)
+        if (!Role.link && AppPrefs.screenOff.value) AwakeService.start(this)
         lifecycleScope.launch { Updater.check(this@MainActivity, quiet = true) }   // at most hourly
     }
 
     override fun onResume() {
         super.onResume()
-        MaskLink.kick()           // back from WiFi settings: look straight away
+        if (!Role.link) MaskLink.kick()           // back from WiFi settings: look straight away
     }
 }

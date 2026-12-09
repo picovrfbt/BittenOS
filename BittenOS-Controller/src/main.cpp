@@ -5137,7 +5137,17 @@ static String phoneStateMsg() {
 //M what value: the same things the app's header and home page do over the WiFi
 static void phoneControl(String *f, int n) {
   const String &w = f[1];
-  if(w == "get") { phoneSendFaces(); phStateSent = ""; }
+  if(w == "get") { phoneSendFaces(); phoneSend(String("skip") + PHONE_SEP + cfg.faceSkip); phStateSent = ""; }
+  else if(w == "skip" && n > 3 && animNameOk(f[2])) {   //skip name 1|0: in or out of the button's rotation
+    String list = ";" + cfg.faceSkip + ";";
+    list.replace(";" + f[2] + ";", ";");
+    if(f[3] == "1") list += f[2] + ";";
+    while(list.startsWith(";")) list.remove(0, 1);
+    while(list.endsWith(";")) list.remove(list.length() - 1);
+    cfg.faceSkip = list;
+    cfg.save();
+    phoneSend(String("skip") + PHONE_SEP + cfg.faceSkip);
+  }
   else if(w == "face" && n > 2) {
     if(animNameOk(f[2]) && LittleFS.exists("/anims/" + f[2])) {
       xSemaphoreTake(animQueueMutex, portMAX_DELAY);
