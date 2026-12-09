@@ -428,6 +428,14 @@ going back on, and the fan curve idea went with it. GPIO 13 is free.
       auto-brightness's Highest setting. The OLED code already has a slot for it.
 - [ ] **Settings menu on the inside screen** — a "Settings menu" button action (e.g. hold 3 s, or
       remote C double). Press = down, hold = change/open, double = back; numbers edit in place;
-      saves on leaving, closes after 20 s. Brightness, auto-bright, face rotation, sensors, sleep,
-      lights, phone alerts, restart. Typing (WiFi, phrases) stays in the app. Firmware only, ~300
+      saves on leaving, closes after 20 s. ON HOLD. Sections (sketch v2): Brightness, Auto bright,
+      Rave (start/stop, style, use mic, cheek meter, cheek drive), Features (boop, counter, boop light,
+      tilt, talk mouth, mouth bob, transitions, wake flicker, boot bar), Face rotation, Lights, Sleep
+      (+deep sleep), Connections (phone alerts, old BLE remote, home WiFi), Restart. Typing (WiFi, phrases) stays in the app. Firmware only, ~300
       lines. Clickable sketch in the mask's real font: Claude artifact "Inside-screen settings".
+- [ ] **Full app over Bluetooth (maybe)** — not sure yet. Move the full app's everyday controls
+      (faces, brightness, switches, settings, status, health) onto the Bluetooth link Link uses, so
+      the protogen phone keeps its normal internet instead of sitting on the mask's WiFi. WiFi only
+      for mask updates (1.5 MB), the face maker / screen designer pages, and face previews' first
+      download. Mic voice fits too (ADPCM ~8 KB/s, as dictation does). Watch: one radio shared by
+      WiFi, BLE and the ESP-NOW remote; the browser web page still needs WiFi.
