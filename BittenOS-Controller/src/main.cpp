@@ -4089,8 +4089,9 @@ void endBoop() { //the paw has gone: now pop the total up, over the face the boo
 //The VU bar's curve. It was 0.5, which with the quick peak had the bar at full width 38% of the
 //time on the 2026-12-05 rave recording; 0.75 with the slower peak is 13%, and it moves 40% more.
 #define RAVE_CURVE 0.75f
-#define RAVE_SPEC_CURVE 1.0f              //the spectrum's: straight, now each band has its own scale
-#define RAVE_SPEC_SHARE 0.08f             //a band's scale never drops below this much of the loudest's
+#define RAVE_SPEC_SHARE 0.03f             //a band's scale never drops below this much of the loudest's
+#define RAVE_SPEC_BAND_MIN 600.0f         //nor below this: what keeps a quiet room's hiss off the maw
+#define RAVE_SPEC_LIFT 1.4f               //back up to height after the shared part comes off
 //A spectrum bar jumps up at once and then slides down at a steady speed, like a hardware equaliser:
 //this many rows of eight a frame, so a full bar drains in about a third of a second. Letting it fall
 //by a share of its height instead (0.6 a frame) made it blink out between hits, and on the panels
@@ -4476,24 +4477,26 @@ static void raveComputeSpectrum() {
     if(raveBandFloor[b] < 0 || v < raveBandFloor[b]) raveBandFloor[b] = v;
     else raveBandFloor[b] += (v - raveBandFloor[b]) * 0.002f;
     raw[b] = max(0.0f, v - raveBandFloor[b] - RAVE_GATE * 64.0f);
-  }
-  float shared = 0;
-  for(int b = 0; b < RAVE_BANDS; b++) shared += raw[b];
-  shared = shared / RAVE_BANDS * RAVE_SPEC_SHARED;
-  for(int b = 0; b < RAVE_BANDS; b++) {
-    raw[b] = max(0.0f, raw[b] - shared);
     top = max(top, raw[b]);
   }
   raveSpecPeak = max(top, max(raveSpecPeak * RAVE_FALL, RAVE_SPEC_MIN_PEAK));
   //Each band against its own loudest, not the kick's. Music is all bass by energy, so one scale for
   //the whole maw had the bass using it up and everything else a dot. The share of the overall peak
   //keeps a band with nearly nothing in it from being blown up to full height, and the minimum
-  //keeps a quiet room as dark as it ever was (checked in simulation against noise).
-  bool full = false;
+  //keeps a quiet room dark (checked in simulation against the mic's hiss).
+  float t[RAVE_BANDS], shared = 0;
   for(int b = 0; b < RAVE_BANDS; b++) {
     raveBandPeak[b] = max(raw[b], raveBandPeak[b] * RAVE_FALL);
-    float scale = max(max(raveBandPeak[b], raveSpecPeak * RAVE_SPEC_SHARE), RAVE_SPEC_MIN_PEAK);
-    float v = powf(min(1.0f, raw[b] / scale), RAVE_SPEC_CURVE);
+    float scale = max(max(raveBandPeak[b], raveSpecPeak * RAVE_SPEC_SHARE), RAVE_SPEC_BAND_MIN);
+    t[b] = min(1.0f, raw[b] / scale);
+    shared += t[b];
+  }
+  //The shared part comes off after each band is on its own scale. Taken off the raw levels it was
+  //the bass's size, and wiped out the quieter top bands completely.
+  shared = shared / RAVE_BANDS * RAVE_SPEC_SHARED;
+  bool full = false;
+  for(int b = 0; b < RAVE_BANDS; b++) {
+    float v = min(1.0f, max(0.0f, t[b] - shared) * RAVE_SPEC_LIFT);
     //A kick lands on the frame it arrives, which is the whole point of the hit; the bar then glides
     //back down at RAVE_SPEC_DROP rather than vanishing.
     if(v > raveBand[b]) raveBand[b] += (v - raveBand[b]) * RAVE_ATTACK;
