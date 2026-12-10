@@ -32,7 +32,8 @@ FALL = 0.985            # how fast the peak sinks back, per frame (1.5 s to halv
 CURVE = 0.75            # RAVE_CURVE: the VU bar's
 SPEC_CURVE = 1.0        # RAVE_SPEC_CURVE
 SPEC_SHARE = 0.08       # RAVE_SPEC_SHARE: a band's scale never under this much of the loudest's
-ATTACK, SPEC_RELEASE = 0.80, 0.60
+ATTACK = 0.80
+SPEC_DROP = 0.85 / 8  # RAVE_SPEC_DROP: a spectrum bar slides down this much a frame
 SPEC_SHARED = 0.6       # RAVE_SPEC_SHARED: this much of the bands' average is taken off each
 
 
@@ -119,7 +120,10 @@ class Rave:
             self.band_peak[b] = max(raw[b], self.band_peak[b] * FALL)
             scale = max(self.band_peak[b], self.spec_peak * SPEC_SHARE, SPEC_MIN_PEAK)
             t = min(1.0, raw[b] / scale) ** SPEC_CURVE
-            self.band[b] += (t - self.band[b]) * (ATTACK if t > self.band[b] else SPEC_RELEASE)
+            if t > self.band[b]:
+                self.band[b] += (t - self.band[b]) * ATTACK
+            else:
+                self.band[b] = max(t, self.band[b] - SPEC_DROP)
 
 
 # ---------------------------------------------------------------- the sound

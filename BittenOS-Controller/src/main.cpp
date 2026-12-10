@@ -4091,7 +4091,11 @@ void endBoop() { //the paw has gone: now pop the total up, over the face the boo
 #define RAVE_CURVE 0.75f
 #define RAVE_SPEC_CURVE 1.0f              //the spectrum's: straight, now each band has its own scale
 #define RAVE_SPEC_SHARE 0.08f             //a band's scale never drops below this much of the loudest's
-#define RAVE_SPEC_RELEASE 0.60f           //the spectrum falls faster than the VU bar, so beats read apart
+//A spectrum bar jumps up at once and then slides down at a steady speed, like a hardware equaliser:
+//this many rows of eight a frame, so a full bar drains in about a third of a second. Letting it fall
+//by a share of its height instead (0.6 a frame) made it blink out between hits, and on the panels
+//that read as jumpy. Chosen by eye against the rave recording.
+#define RAVE_SPEC_DROP (0.85f / 8.0f)
 //How much of what every band shares right now is taken off each. Next to the speakers the mic
 //overloads, and an overloaded mic hears every pitch at once: the maw became a flat block four rows
 //high (seen on video, 2026-12). Taking off the shared part leaves the bands that stand out, so it
@@ -4490,9 +4494,10 @@ static void raveComputeSpectrum() {
     raveBandPeak[b] = max(raw[b], raveBandPeak[b] * RAVE_FALL);
     float scale = max(max(raveBandPeak[b], raveSpecPeak * RAVE_SPEC_SHARE), RAVE_SPEC_MIN_PEAK);
     float v = powf(min(1.0f, raw[b] / scale), RAVE_SPEC_CURVE);
-    //Rise fast, fall a little slower. A kick lands on the frame it arrives, which is the whole point
-    //of the hit, and the bar then drops back quickly enough that the next one reads as its own.
-    raveBand[b] += (v - raveBand[b]) * (v > raveBand[b] ? RAVE_ATTACK : RAVE_SPEC_RELEASE);
+    //A kick lands on the frame it arrives, which is the whole point of the hit; the bar then glides
+    //back down at RAVE_SPEC_DROP rather than vanishing.
+    if(v > raveBand[b]) raveBand[b] += (v - raveBand[b]) * RAVE_ATTACK;
+    else raveBand[b] = max(v, raveBand[b] - RAVE_SPEC_DROP);
     int h = (int)(raveBand[b] * 8.0f + 0.5f);
     raveStatSum[b] += h;
     if(h >= 8) full = true;
