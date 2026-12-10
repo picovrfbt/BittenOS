@@ -779,6 +779,7 @@ bool micI2SBegin() {
 #define RAVE_RING 512
 int16_t raveRing[RAVE_RING];
 uint16_t raveRingAt = 0;
+uint32_t raveClipped = 0;                 //mic samples at the very top of its range: it was distorting
 
 //For the health check. A working mic always hisses a little, so its raw words keep changing even in
 //a silent room; a dead or unplugged one sends nothing, or the same word over and over.
@@ -797,6 +798,7 @@ void micCollect() {
       for(int i = 0; i < n; i++) {
         if(buf[i] != micLastRaw) { micLastRaw = buf[i]; micVaryAt = millis(); }
         int v = (int)(buf[i] >> MIC_I2S_SHIFT);
+        if(v >= 2040 || v <= -2040) raveClipped++;   //within a hair of the top of 32 bits >> 20
         if(v < micWinMin) micWinMin = v;
         if(v > micWinMax) micWinMax = v;
         raveRing[raveRingAt] = (int16_t)constrain(v, -32768, 32767);
@@ -4080,13 +4082,25 @@ void endBoop() { //the paw has gone: now pop the total up, over the face the boo
 #define RAVE_GATE 4.0f                    //counts of swing that never count as sound
 #define RAVE_VU_MIN_PEAK 60.0f
 #define RAVE_SPEC_MIN_PEAK 1500.0f
-#define RAVE_FALL 0.94f                   //how far the peak sinks back each frame
-#define RAVE_CURVE 0.5f
-//Log spaced, at least one bin a band. Bin 0 is the DC offset and is skipped.
-static const uint8_t RAVE_EDGES[RAVE_BANDS + 1] = {1, 2, 3, 4, 5, 6, 7, 8, 11, 15, 21, 28, 38, 52, 70, 94, 128};
+//How far the peak sinks back each frame: a second and a half to halve. It used to be a third of a
+//second (0.94), which had the gain climbing straight back after every hit, so the gaps between
+//beats were scaled up to look as big as the beats themselves and the whole maw read flat.
+#define RAVE_FALL 0.985f
+//The VU bar's curve. It was 0.5, which with the quick peak had the bar at full width 38% of the
+//time on the 2026-12-05 rave recording; 0.75 with the slower peak is 13%, and it moves 40% more.
+#define RAVE_CURVE 0.75f
+#define RAVE_SPEC_CURVE 1.0f              //the spectrum's: straight, now each band has its own scale
+#define RAVE_SPEC_SHARE 0.08f             //a band's scale never drops below this much of the loudest's
+#define RAVE_SPEC_RELEASE 0.60f           //the spectrum falls faster than the VU bar, so beats read apart
+//Log spaced, at least one bin a band, from 62 Hz to 3.75 kHz. Bin 0 is the DC offset and is skipped.
+//It used to reach 8 kHz, but at a real rave (2026-12-05) the mask's mic, behind the fur, heard
+//nearly nothing over about 1 kHz: the ear half of the maw sat at one dot all night.
+static const uint8_t RAVE_EDGES[RAVE_BANDS + 1] = {1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 19, 24, 30, 38, 48, 60};
 int raveSwingIn = 0;                      //the newest peak-to-peak window, from the speech block
 static float raveVuFloor = -1, raveVuPeak = 0, raveLevel = 0, raveHold = 0;
-static float raveBandFloor[RAVE_BANDS], raveBand[RAVE_BANDS], raveSpecPeak = 0;
+static float raveBandFloor[RAVE_BANDS], raveBand[RAVE_BANDS], raveSpecPeak = 0, raveBandPeak[RAVE_BANDS];
+//What the mic heard this session, logged when rave mode stops: enough to tune it from, without video
+static uint32_t raveStatFrames = 0, raveStatFull = 0, raveStatSum[RAVE_BANDS];
 //The raw band value snaps about frame to frame. These two numbers are all the smoothing there is:
 //take nearly all of a rise at once so a kick still hits on the frame it arrives, and rather less of
 //a fall so the bar reads as falling rather than blinking out. No peak caps - a single pixel hanging
@@ -4451,16 +4465,28 @@ static void raveComputeSpectrum() {
     v *= raveTilt[b];
     if(raveBandFloor[b] < 0 || v < raveBandFloor[b]) raveBandFloor[b] = v;
     else raveBandFloor[b] += (v - raveBandFloor[b]) * 0.002f;
-    raw[b] = max(0.0f, v - raveBandFloor[b] * 1.5f - RAVE_GATE * 64.0f);
+    raw[b] = max(0.0f, v - raveBandFloor[b] - RAVE_GATE * 64.0f);
     top = max(top, raw[b]);
   }
   raveSpecPeak = max(top, max(raveSpecPeak * RAVE_FALL, RAVE_SPEC_MIN_PEAK));
+  //Each band against its own loudest, not the kick's. Music is all bass by energy, so one scale for
+  //the whole maw had the bass using it up and everything else a dot. The share of the overall peak
+  //keeps a band with nearly nothing in it from being blown up to full height, and the minimum
+  //keeps a quiet room as dark as it ever was (checked in simulation against noise).
+  bool full = false;
   for(int b = 0; b < RAVE_BANDS; b++) {
-    float v = powf(min(1.0f, raw[b] / raveSpecPeak), RAVE_CURVE);
-    //Rise fast, fall slow. A kick still lands on the frame it arrives, which is the whole point of
-    //the hit, but the bar then eases back down instead of flickering out.
-    raveBand[b] += (v - raveBand[b]) * (v > raveBand[b] ? RAVE_ATTACK : RAVE_RELEASE);
+    raveBandPeak[b] = max(raw[b], raveBandPeak[b] * RAVE_FALL);
+    float scale = max(max(raveBandPeak[b], raveSpecPeak * RAVE_SPEC_SHARE), RAVE_SPEC_MIN_PEAK);
+    float v = powf(min(1.0f, raw[b] / scale), RAVE_SPEC_CURVE);
+    //Rise fast, fall a little slower. A kick lands on the frame it arrives, which is the whole point
+    //of the hit, and the bar then drops back quickly enough that the next one reads as its own.
+    raveBand[b] += (v - raveBand[b]) * (v > raveBand[b] ? RAVE_ATTACK : RAVE_SPEC_RELEASE);
+    int h = (int)(raveBand[b] * 8.0f + 0.5f);
+    raveStatSum[b] += h;
+    if(h >= 8) full = true;
   }
+  raveStatFrames++;
+  if(full) raveStatFull++;
 }
 
 //One lit pixel at distance d from the nose on both maws, so the picture radiates from the middle
@@ -4719,7 +4745,7 @@ static void raveComputeSynth() {
 //and a peak left over from before, or from the made-up groove, would be wrong for a while.
 static void raveReset() {
   raveVuFloor = -1; raveVuPeak = 0; raveLevel = 0; raveHold = 0; raveSpecPeak = 0;
-  for(int b = 0; b < RAVE_BANDS; b++) { raveBandFloor[b] = -1; raveBand[b] = 0; }
+  for(int b = 0; b < RAVE_BANDS; b++) { raveBandFloor[b] = -1; raveBand[b] = 0; raveBandPeak[b] = 0; }
 }
 
 static bool raveFaceDrawable() {
@@ -4740,6 +4766,9 @@ static void raveStart() {
   raveLastFrame = 0;
   raveGapMax = 0;
   raveLoudPeak = 0;
+  raveStatFrames = raveStatFull = 0;
+  raveClipped = 0;
+  for(int b = 0; b < RAVE_BANDS; b++) raveStatSum[b] = 0;
   screenSendMaxUs = 0;
   logPrint(String(F("[I] Rave mode: ")) + (raveMode ? "spectrum" : "VU bar") +
            (raveUseMic ? ", from the mic" : ", mic off"));
@@ -4754,6 +4783,14 @@ static void raveStop() {
   logPrint(String(F("[I] Rave mode: off. Longest wait between maw frames ")) + String(raveGapMax) +
            F(" ms; longest screen send ") + String(screenSendMaxUs / 1000.0f, 1) +
            (screenTaskH ? F(" ms, on the other core") : F(" ms, in the loop")));
+  if(raveStatFrames) {                     //spectrum only: how the maw actually sat, nose to ear
+    String avg;
+    for(int b = 0; b < RAVE_BANDS; b++) avg += String(raveStatSum[b] / (float)raveStatFrames, 1) + (b < RAVE_BANDS - 1 ? " " : "");
+    logPrint(String(F("[I] Rave spectrum: ")) + String(raveStatFrames / 30) + F(" s, full height on ") +
+             String(100.0f * raveStatFull / raveStatFrames, 1) + F("% of frames, average rows nose to ear: ") + avg);
+  }
+  if(raveUseMic) logPrint(String(F("[I] Rave mic: ")) + String(raveClipped) +
+                          (raveClipped ? F(" samples at the top of its range (it was distorting)") : F(" samples clipped")));
 }
 
 void setAllVisor(struct CRGB *ledArray, long ledColor, int visorFrame) {
