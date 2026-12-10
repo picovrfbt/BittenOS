@@ -33,6 +33,7 @@ CURVE = 0.75            # RAVE_CURVE: the VU bar's
 SPEC_CURVE = 1.0        # RAVE_SPEC_CURVE
 SPEC_SHARE = 0.08       # RAVE_SPEC_SHARE: a band's scale never under this much of the loudest's
 ATTACK, SPEC_RELEASE = 0.80, 0.60
+SPEC_SHARED = 0.6       # RAVE_SPEC_SHARED: this much of the bands' average is taken off each
 
 
 # ---------------------------------------------------------------- the FFT, as written in C
@@ -111,6 +112,8 @@ class Rave:
                 self.band_floor[b] += (v - self.band_floor[b]) * 0.002
             s = v - self.band_floor[b] - GATE * 64.0
             raw.append(max(0.0, s))
+        shared = sum(raw) / BANDS * SPEC_SHARED
+        raw = [max(0.0, x - shared) for x in raw]
         self.spec_peak = max(max(raw), self.spec_peak * FALL, SPEC_MIN_PEAK)
         for b in range(BANDS):                        # each band against its own loudest
             self.band_peak[b] = max(raw[b], self.band_peak[b] * FALL)

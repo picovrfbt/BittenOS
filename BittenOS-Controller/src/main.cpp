@@ -4092,6 +4092,12 @@ void endBoop() { //the paw has gone: now pop the total up, over the face the boo
 #define RAVE_SPEC_CURVE 1.0f              //the spectrum's: straight, now each band has its own scale
 #define RAVE_SPEC_SHARE 0.08f             //a band's scale never drops below this much of the loudest's
 #define RAVE_SPEC_RELEASE 0.60f           //the spectrum falls faster than the VU bar, so beats read apart
+//How much of what every band shares right now is taken off each. Next to the speakers the mic
+//overloads, and an overloaded mic hears every pitch at once: the maw became a flat block four rows
+//high (seen on video, 2026-12). Taking off the shared part leaves the bands that stand out, so it
+//keeps its peaks and gaps. Simulated on that night's sound: a quarter of the maw lit far away,
+//close up and overloaded alike, where it had been half.
+#define RAVE_SPEC_SHARED 0.6f
 //Log spaced, at least one bin a band, from 62 Hz to 3.75 kHz. Bin 0 is the DC offset and is skipped.
 //It used to reach 8 kHz, but at a real rave (2026-12-05) the mask's mic, behind the fur, heard
 //nearly nothing over about 1 kHz: the ear half of the maw sat at one dot all night.
@@ -4466,6 +4472,12 @@ static void raveComputeSpectrum() {
     if(raveBandFloor[b] < 0 || v < raveBandFloor[b]) raveBandFloor[b] = v;
     else raveBandFloor[b] += (v - raveBandFloor[b]) * 0.002f;
     raw[b] = max(0.0f, v - raveBandFloor[b] - RAVE_GATE * 64.0f);
+  }
+  float shared = 0;
+  for(int b = 0; b < RAVE_BANDS; b++) shared += raw[b];
+  shared = shared / RAVE_BANDS * RAVE_SPEC_SHARED;
+  for(int b = 0; b < RAVE_BANDS; b++) {
+    raw[b] = max(0.0f, raw[b] - shared);
     top = max(top, raw[b]);
   }
   raveSpecPeak = max(top, max(raveSpecPeak * RAVE_FALL, RAVE_SPEC_MIN_PEAK));
