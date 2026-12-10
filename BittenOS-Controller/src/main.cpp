@@ -4102,10 +4102,12 @@ void endBoop() { //the paw has gone: now pop the total up, over the face the boo
 #define RAVE_THUMP_ROWS 3.5f
 #define RAVE_THUMP_REACH 5.0f
 #define RAVE_THUMP_FALL 0.7f              //each frame it keeps this much: gone in about a tenth of a second
-//No bar sits near the top for long: after this many frames at 6.5 rows or more it is sent down, and
-//is held to 5 rows for RAVE_TOP_REST frames before it may climb that high again.
+//No bar sits pinned at the top: after this many frames at full height it is held to RAVE_TOP_CAP,
+//and stays held there for as long as the sound keeps it that tall, then RAVE_TOP_REST frames more.
+//A held bass note still stands tall the whole time it holds; it just never sits on the top row.
 #define RAVE_TOP_HOLD 4                   //~150 ms
 #define RAVE_TOP_REST 8
+#define RAVE_TOP_CAP (6.5f / 8.0f)
 //A spectrum bar jumps up at once and then slides down at a steady speed, like a hardware equaliser:
 //this many rows of eight a frame, so a full bar drains in about a third of a second. Letting it fall
 //by a share of its height instead (0.6 a frame) made it blink out between hits, and on the panels
@@ -4527,15 +4529,16 @@ static void raveComputeSpectrum() {
   bool full = false;
   for(int b = 0; b < RAVE_BANDS; b++) {
     float v = blended[b];
-    if(raveTired[b]) v = min(v, 5.0f / 8.0f);   //resting after a stretch near the top
+    bool loud = v >= RAVE_TOP_CAP;
+    if(raveTired[b]) v = min(v, RAVE_TOP_CAP);   //held below the top after a stretch on it
     //Rises land over two or three frames; falls slide down at a steady speed rather than vanishing
     if(v > raveSmooth[b]) raveSmooth[b] += (v - raveSmooth[b]) * RAVE_SPEC_ATTACK;
     else raveSmooth[b] = max(v, raveSmooth[b] - RAVE_SPEC_DROP);
     float shape = max(0.0f, 1.0f - b / RAVE_THUMP_REACH);
     raveBand[b] = min(1.0f, raveSmooth[b] + raveThump * RAVE_THUMP_ROWS / 8.0f * shape);
-    if(raveBand[b] >= 6.5f / 8.0f) raveHigh[b]++; else raveHigh[b] = 0;
+    if(raveBand[b] >= 7.5f / 8.0f) raveHigh[b]++; else raveHigh[b] = 0;
     if(raveHigh[b] > RAVE_TOP_HOLD) { raveTired[b] = RAVE_TOP_REST; raveHigh[b] = 0; }
-    else if(raveTired[b]) raveTired[b]--;
+    else if(raveTired[b] && !loud) raveTired[b]--;   //the rest only counts once the sound lets go
     int h = (int)(raveBand[b] * 8.0f + 0.5f);
     raveStatSum[b] += h;
     if(h >= 8) full = true;

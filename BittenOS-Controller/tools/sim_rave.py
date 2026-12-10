@@ -38,7 +38,7 @@ SPEC_ATTACK = 0.65      # RAVE_SPEC_ATTACK
 SPEC_BLEND = 0.4        # RAVE_SPEC_BLEND
 KICK_RATIO, KICK_GAP = 1.5, 6
 THUMP_ROWS, THUMP_REACH, THUMP_FALL = 3.5, 5.0, 0.7
-TOP_HOLD, TOP_REST = 4, 8
+TOP_HOLD, TOP_REST, TOP_CAP = 4, 8, 6.5 / 8
 ATTACK = 0.80
 SPEC_DROP = 0.85 / 8  # RAVE_SPEC_DROP: a spectrum bar slides down this much a frame
 SPEC_SHARED = 0.6       # RAVE_SPEC_SHARED: this much of the bands' average is taken off each
@@ -146,19 +146,20 @@ class Rave:
         self.bass_prev = bass
         for b in range(BANDS):
             v = blended[b]
+            loud = v >= TOP_CAP
             if self.tired[b]:
-                v = min(v, 5 / 8)
+                v = min(v, TOP_CAP)
             if v > self.smooth[b]:
                 self.smooth[b] += (v - self.smooth[b]) * SPEC_ATTACK
             else:
                 self.smooth[b] = max(v, self.smooth[b] - SPEC_DROP)
             shape = max(0.0, 1 - b / THUMP_REACH)
             self.band[b] = min(1.0, self.smooth[b] + self.thump * THUMP_ROWS / 8 * shape)
-            self.high[b] = self.high[b] + 1 if self.band[b] >= 6.5 / 8 else 0
+            self.high[b] = self.high[b] + 1 if self.band[b] >= 7.5 / 8 else 0
             if self.high[b] > TOP_HOLD:
                 self.tired[b] = TOP_REST
                 self.high[b] = 0
-            elif self.tired[b]:
+            elif self.tired[b] and not loud:
                 self.tired[b] -= 1
         self.thump *= THUMP_FALL
 
