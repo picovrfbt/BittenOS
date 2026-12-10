@@ -277,6 +277,7 @@
     if (el.type === 'text' || el.type === 'value') {
       h += field('Size', '<select data-k="size" data-num>' + [1, 2, 3].map(n => '<option' + (n === el.size ? ' selected' : '') + ' value="' + n + '">' + n + '× (' + 8 * n + ' px tall)</option>').join('') + '</select>');
       h += field('Anchor', '<select data-k="align">' + opts({left: 1, center: 1, right: 1}, el.align || 'left', k => ({left: 'Left edge at x', center: 'Centred on x', right: 'Right edge at x'})[k]) + '</select>');
+      if ((el.size || 1) > 1) h += field('Fit width', '<input type="number" data-k="fit" min="0" max="128" value="' + (el.fit | 0) + '" aria-label="fit width"><div class="hint">Wider than this many pixels, it drops to 1×. 0 = never.</div>');
     }
     if (el.type === 'face')
       h += field('Size', '<select data-k="size" data-num>' + [1, 2].map(n => '<option' + (n === (el.size || 1) ? ' selected' : '') + ' value="' + n + '">' + n + '× (' + (32 * n + 3) + '×' + (24 * n + 2) + ' px)</option>').join('') + '</select>');

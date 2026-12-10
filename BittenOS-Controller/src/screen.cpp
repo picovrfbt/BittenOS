@@ -34,6 +34,7 @@ struct Element {
   uint8_t align = 0;               //0 left, 1 centre, 2 right
   int8_t icon = -1;
   int16_t x = 0, y = 0, w = 1, h = 1;
+  int16_t fit = 0;                 //text wider than this many pixels drops to size 1; 0 = never
   bool fill = false, marker = false;
   String text, prefix, suffix;
 };
@@ -76,6 +77,7 @@ static void loadElement(JsonObject o, uint8_t page) {
   e.w = o["w"] | 1;
   e.h = o["h"] | 1;
   e.size = constrain((int)(o["size"] | 1), 1, 3);
+  e.fit = constrain((int)(o["fit"] | 0), 0, 128);
   e.fill = o["fill"] | false;
   e.marker = o["marker"] | false;
   e.text = (const char *)(o["text"] | "");
@@ -246,6 +248,36 @@ static bool visible(uint8_t show, const ScreenData &d) {
   return true;
 }
 
+static void drawIcon(uint8_t *buf, int icon, int x, int y, uint8_t size) {
+  if(icon < 0 || icon >= SCREEN_ICON_COUNT) return;
+  for(uint8_t r = 0; r < 8; r++) {
+    uint8_t row = pgm_read_byte(&screenIcons[icon][r]);
+    for(uint8_t c = 0; c < 8; c++) {
+      if(!((row >> (7 - c)) & 1)) continue;
+      for(uint8_t sy = 0; sy < size; sy++)
+        for(uint8_t sx = 0; sx < size; sx++) setPixel(buf, x + c * size + sx, y + r * size + sy);
+    }
+  }
+}
+
+void screenDrawIcon(uint8_t *buf, const char *name, int x, int y, uint8_t size) {
+  drawIcon(buf, lookup(screenIconNames, SCREEN_ICON_COUNT, name, -1), x, y, size);
+}
+
+//One screen pixel (or a size x size block) per LED, with a one-pixel gap between panels
+void screenDrawHalfFace(uint8_t *buf, const uint64_t *panels, int x, int y, uint8_t s) {
+  for(int py = 0; py < 3; py++) for(int px = 0; px < 4; px++) {
+    int p = HALF_FACE[py][px];
+    if(p < 0 || p >= 14) continue;
+    uint64_t w = panels[p];
+    int ox = x + px * (8 * s + 1), oy = y + py * (8 * s + 1);
+    for(int r = 0; r < 8; r++) for(int c = 0; c < 8; c++) {
+      if(!((w >> (r * 8 + c)) & 1)) continue;
+      for(int sy = 0; sy < s; sy++) for(int sx = 0; sx < s; sx++) setPixel(buf, ox + c * s + sx, oy + r * s + sy);
+    }
+  }
+}
+
 void screenRender(uint8_t *buf, const ScreenData &d, int page) {
   memset(buf, 0, 128 * 8);
   for(int i = 0; i < elementCount; i++) {
@@ -254,19 +286,18 @@ void screenRender(uint8_t *buf, const ScreenData &d, int page) {
     if(!visible(e.show, d)) continue;
     if(e.type == EL_TEXT || e.type == EL_VALUE) {
       String s = e.type == EL_TEXT ? e.text : e.prefix + sourceText(e.source, d) + e.suffix;
-      int w = textWidth(s, e.size);
-      int x = e.align == 1 ? e.x - w / 2 : e.align == 2 ? e.x - w + 1 : e.x;
-      drawText(buf, s, x, e.y, e.size);
-    } else if(e.type == EL_ICON) {
-      int8_t icon = e.icon < 0 ? 0 : e.icon;
-      for(uint8_t r = 0; r < 8; r++) {
-        uint8_t row = pgm_read_byte(&screenIcons[icon][r]);
-        for(uint8_t c = 0; c < 8; c++) {
-          if(!((row >> (7 - c)) & 1)) continue;
-          for(uint8_t sy = 0; sy < e.size; sy++)
-            for(uint8_t sx = 0; sx < e.size; sx++) setPixel(buf, e.x + c * e.size + sx, e.y + r * e.size + sy);
-        }
+      uint8_t size = e.size;
+      int w = textWidth(s, size);
+      int y = e.y;
+      if(e.fit > 0 && size > 1 && w > e.fit) {   //too long for its space: small, on the same centre line
+        y += (size - 1) * 4;
+        size = 1;
+        w = textWidth(s, size);
       }
+      int x = e.align == 1 ? e.x - w / 2 : e.align == 2 ? e.x - w + 1 : e.x;
+      drawText(buf, s, x, y, size);
+    } else if(e.type == EL_ICON) {
+      drawIcon(buf, e.icon < 0 ? 0 : e.icon, e.x, e.y, e.size);
     } else if(e.type == EL_BAR) {
       int w = max((int)e.w, 3), h = max((int)e.h, 3);
       float frac = 0, mark = 0;
@@ -282,18 +313,7 @@ void screenRender(uint8_t *buf, const ScreenData &d, int page) {
         for(int y = -1; y <= h; y++) setPixel(buf, mx, e.y + y);
       }
     } else if(e.type == EL_FACE) {
-      //One screen pixel (or a size x size block) per LED, with a one-pixel gap between panels
-      int s = e.size;
-      for(int py = 0; py < 3; py++) for(int px = 0; px < 4; px++) {
-        int p = HALF_FACE[py][px];
-        if(p < 0 || p >= 14) continue;
-        uint64_t w = d.panels[p];
-        int ox = e.x + px * (8 * s + 1), oy = e.y + py * (8 * s + 1);
-        for(int r = 0; r < 8; r++) for(int c = 0; c < 8; c++) {
-          if(!((w >> (r * 8 + c)) & 1)) continue;
-          for(int sy = 0; sy < s; sy++) for(int sx = 0; sx < s; sx++) setPixel(buf, ox + c * s + sx, oy + r * s + sy);
-        }
-      }
+      screenDrawHalfFace(buf, d.panels, e.x, e.y, e.size);
     } else if(e.type == EL_RECT) {
       int w = max((int)e.w, 1), h = max((int)e.h, 1);
       for(int y = 0; y < h; y++) for(int x = 0; x < w; x++)

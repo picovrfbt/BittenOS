@@ -59,3 +59,6 @@ void screenRender(uint8_t *pageBuffer, const ScreenData &d, int page);
 //machine takes the screen over while it spins, and wants captions in the screen's own type.
 void screenDrawText(uint8_t *buf, const String &s, int x, int y, uint8_t size);
 int screenTextWidth(const String &s, uint8_t size);
+void screenDrawIcon(uint8_t *buf, const char *name, int x, int y, uint8_t size);   //by its designer name
+//The half-face widget on its own: panels as ScreenData has them, 35x26 at size 1
+void screenDrawHalfFace(uint8_t *buf, const uint64_t *panels, int x, int y, uint8_t size);

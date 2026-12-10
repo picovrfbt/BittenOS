@@ -2,12 +2,25 @@
 
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0,/* reset=*/ U8X8_PIN_NONE);
 
+//One task at a time on the screen. The pixels are sent from their own task on the other core while
+//the loop, and the phone and web callbacks, still change the brightness or draw the original
+//screen, and u8g2 is one shared buffer and one stream of commands: two at once would send one's
+//pixels to wherever the other had just pointed the screen. Recursive, so a method may call another.
+//Made in setup(), before anything else can reach the screen.
+static SemaphoreHandle_t oledMx = nullptr;
+void oledLockInit() { if(!oledMx) oledMx = xSemaphoreCreateRecursiveMutex(); }
+struct OledLock {
+  OledLock() { if(oledMx) xSemaphoreTakeRecursive(oledMx, portMAX_DELAY); }
+  ~OledLock() { if(oledMx) xSemaphoreGiveRecursive(oledMx); }
+};
+
 //--------------------------------//OLED Brightness
 //Five levels, 0 dimmest to 4 brightest. What actually sets an SSD1306's brightness is its contrast
 //register; the original code only changed the precharge and VCOMH, which barely moves it. VCOMH is
 //raised alongside for the brighter steps, and the precharge is lengthened at the top so the pixels
 //have time to reach full brightness.
 void SSDOLED::oledBright(int level) const {
+  OledLock lock;
     if(level < 0) level = 0;
     if(level > 4) level = 4;
     static const uint8_t contrast[5] = {0x01, 0x28, 0x64, 0xB4, 0xFF};
@@ -20,11 +33,13 @@ void SSDOLED::oledBright(int level) const {
 
 //--------------------------------//Screen the other way up (whoever calls this redraws after)
 void SSDOLED::setFlip(bool upsideDown) const {
+  OledLock lock;
   u8g2.setFlipMode(upsideDown ? 1 : 0);
 }
 
 //--------------------------------//Whole-screen draw, for layouts from screen.json
 void SSDOLED::blit(const uint8_t *page_buffer) const {
+  OledLock lock;
   memcpy(u8g2.getBufferPtr(), page_buffer, 128 * 8);
   u8g2.sendBuffer();
 }
@@ -34,6 +49,7 @@ void SSDOLED::blit(const uint8_t *page_buffer) const {
 //since the panels are drawn from the same loop. Most redraws change one line of text, so sending
 //the single page it lives on costs nearer 4 ms.
 void SSDOLED::blitPages(const uint8_t *page_buffer, int firstPage, int lastPage) const {
+  OledLock lock;
   if(firstPage < 0) firstPage = 0;
   if(lastPage > 7) lastPage = 7;
   if(lastPage < firstPage) return;
@@ -43,12 +59,14 @@ void SSDOLED::blitPages(const uint8_t *page_buffer, int firstPage, int lastPage)
 
 //--------------------------------//OLED off (switched off from the web page); init() wakes it again
 void SSDOLED::off() const {
+  OledLock lock;
   u8g2.clearDisplay();
   u8g2.setPowerSave(1);
 }
 
 //--------------------------------//OLED Init
 bool SSDOLED::init(uint8_t oledAddr, int brightness, bool INA) {
+  OledLock lock;
   INAavail = INA;
   Wire.beginTransmission(oledAddr); //check for oled on address 0x3c
   byte error = Wire.endTransmission();
@@ -65,6 +83,7 @@ bool SSDOLED::init(uint8_t oledAddr, int brightness, bool INA) {
 
 //--------------------------------//Animation name
 int SSDOLED::writeAnim(String anim) const {
+  OledLock lock;
   u8g2.setDrawColor(0);
   u8g2.drawBox(0, 0, 128, 35);
   u8g2.setDrawColor(1);
@@ -81,6 +100,7 @@ int SSDOLED::writeAnim(String anim) const {
 
 //--------------------------------//INA Voltage & Current
 void SSDOLED::writeINA(float volt, float amp) const {
+  OledLock lock;
   u8g2.setDrawColor(0);
   u8g2.drawBox(0, 32, 128, 13); //0-128 ; 32-45
   u8g2.setDrawColor(1);
@@ -93,6 +113,7 @@ void SSDOLED::writeINA(float volt, float amp) const {
 
 //--------------------------------//Speaking symbol
 void SSDOLED::speak(bool show) const {
+  OledLock lock;
   if(INAavail) {
     if(show) {
       u8g2.drawXBM(45, 50, spk_width, spk_height, spkONsml_bits);
@@ -112,6 +133,7 @@ void SSDOLED::speak(bool show) const {
 
 //--------------------------------//Remote symbol
 void SSDOLED::remote(bool show) const {
+  OledLock lock;
   if(INAavail) {
     if(show) {
       u8g2.drawXBM(8, 49, rem_width, rem_height, remONsml_bits);
@@ -131,6 +153,7 @@ void SSDOLED::remote(bool show) const {
 
 //--------------------------------//Remote set number
 void SSDOLED::writeSet(int setNum) const {
+  OledLock lock;
   if(INAavail) {
     u8g2.setDrawColor(0);
     u8g2.drawBox(20, 50, 10, 13); //20-30 ; 50-63
@@ -150,6 +173,7 @@ void SSDOLED::writeSet(int setNum) const {
 
 //--------------------------------//RGB acronym status
 void SSDOLED::writeRGB(String name) const {
+  OledLock lock;
   u8g2.setFont(u8g2_font_t0_22b_tr);
   if(INAavail) {
     u8g2.setDrawColor(0);

@@ -189,21 +189,24 @@
     const els = elementsOf(layout, page || 0);
     els.forEach((el, i) => {
       const visible = (SHOW[el.show] || SHOW.always).test(d);
-      const size = Math.max(1, Math.min(3, el.size | 0 || 1));
+      let size = Math.max(1, Math.min(3, el.size | 0 || 1));
       let box = {i, x: el.x | 0, y: el.y | 0, w: 1, h: 1, visible};
       if (el.type === 'text' || el.type === 'value') {
         const str = el.type === 'text' ? String(el.text || '')
           : (el.prefix || '') + (SOURCES[el.source] ? SOURCES[el.source].get(d) : '?') + (el.suffix || '');
+        let ty = el.y | 0;
+        // too long for its space: small, on the same centre line (the mask does the same)
+        if ((el.fit | 0) > 0 && size > 1 && textWidth(str, size) > (el.fit | 0)) { ty += (size - 1) * 4; size = 1; }
         const w = Math.max(1, textWidth(str, size));
         const x0 = el.align === 'center' ? (el.x | 0) - Math.floor(w / 2) : el.align === 'right' ? (el.x | 0) - w + 1 : (el.x | 0);
-        box = {i, x: x0, y: el.y | 0, w, h: 8 * size, visible};
+        box = {i, x: x0, y: ty, w, h: 8 * size, visible};
         if (visible) {
           let cx = x0;
           for (const ch of str) {
             const g = glyph(ch);
             g.forEach((col, c) => {
               for (let r = 0; r < 8; r++) if ((col >> r) & 1)
-                for (let sy = 0; sy < size; sy++) for (let sx = 0; sx < size; sx++) set(cx + c * size + sx, (el.y | 0) + r * size + sy);
+                for (let sy = 0; sy < size; sy++) for (let sx = 0; sx < size; sx++) set(cx + c * size + sx, ty + r * size + sy);
             });
             cx += (g.length + 1) * size;
           }

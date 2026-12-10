@@ -577,6 +577,11 @@ static float stripAmbientScale();   //defined with the rest of the strip, used b
 //place it owns the screen; without one, the original face-name screen is used instead.
 uint8_t screenBuf[128 * 8], screenPrev[128 * 8];
 bool screenPrevValid = false;
+void screenSend(uint8_t pages);     //hands screenBuf to the sender on the other core; bit n = page n
+void screenPush();                  //sends just the rows of screenBuf that changed
+static TaskHandle_t screenTaskH = nullptr;
+static volatile uint32_t screenSendMaxUs = 0;   //longest single send, for the rave log
+static void screenTaskStart();
 unsigned long lastScreenDraw = 0;
 //Which page the screen is on. Pages marked "always" are the rotation, stepped by the button or the
 //cycle timer; a page with a condition takes over while that condition holds and can linger after.
@@ -3290,7 +3295,7 @@ static void slotScreen() {
     String tally = "won " + String(cfg.slotWins) + " of " + String(cfg.slotSpins);
     screenDrawText(screenBuf, tally, (128 - screenTextWidth(tally, 1)) / 2, 52, 1);
   }
-  oled.blit(screenBuf);
+  screenSend(0xFF);
   screenPrevValid = false;                 //the layout has to redraw from scratch afterwards
 }
 
@@ -3713,6 +3718,7 @@ void setup() {
                                   String(screenPageCount()) + " page" + (screenPageCount() == 1 ? "" : "s"));
   else logPrint(F("[I] No screen layout: using the original screen"));
 
+  oledLockInit();
   if(cfg.oledEna) {
     if(!oled.init(oledAddr,cfg.bOled,INApresent)) {
       //Left switched on: this used to turn the setting off, and the next save of anything made that
@@ -3725,6 +3731,7 @@ void setup() {
       oled.writeSet(1);
     }
   }
+  screenTaskStart();                     //even with the screen off: it may be switched on later
 
   if(INApresent && oledInitDone) {
     if(!ina219.begin()) {
@@ -4632,15 +4639,61 @@ void deathStep() {
   deathRender();
 }
 
-//The inside screen says RAVE MODE and is then left alone. A picture that never changes means
-//screenTick() pushes nothing at all, and the OLED's blit is the one thing already proven to
-//stutter the face - so this hands the whole loop to the maw exactly when it needs it most.
+//The inside screen in rave mode: RAVE and the time on the yellow part, and under it a little copy
+//of the face read back from the panels, so the maw's meter shows, beside what it is listening to
+//and how loud the last second got. Once a second: it is there to glance at, not to watch. It used
+//to be a still RAVE MODE, because sending the screen held the maw up; the sending now happens on
+//the other core (screenSend), and only the rows that changed go at all.
+#define RAVE_SCREEN_MS 1000
+static float raveLoudPeak = 0;            //loudest frame since the screen was last drawn, 0-1
+static unsigned long raveScreenAt = 0, raveGapMax = 0;
+
+static void raveScreenNote() {            //each maw frame: how loud is it, against the peak so far
+  float v = raveLevel;
+  if(raveMode != 0) {                     //the spectrum has no level of its own: the bands' average
+    v = 0;
+    for(int b = 0; b < RAVE_BANDS; b++) v += raveBand[b];
+    v /= RAVE_BANDS;
+  }
+  raveLoudPeak = max(raveLoudPeak, v);
+}
+
 static void raveScreen() {
+  if(raveScreenDrawn && millis() - raveScreenAt < RAVE_SCREEN_MS) return;
+  raveScreenAt = millis();
   memset(screenBuf, 0, 128 * 8);
-  screenDrawText(screenBuf, F("RAVE"), (128 - screenTextWidth(F("RAVE"), 4)) / 2, 1, 4);
-  screenDrawText(screenBuf, F("MODE"), (128 - screenTextWidth(F("MODE"), 4)) / 2, 34, 4);
-  oled.blit(screenBuf);
-  screenPrevValid = false;                 //the layout redraws from scratch afterwards
+  screenDrawText(screenBuf, F("RAVE"), 1, 0, 2);
+  int mins = clockMinutesNow();
+  if(mins >= 0) {                          //no phone has said the time yet: leave it off
+    int h = mins / 60, m = mins % 60;
+    String t;
+    if(clockIs24) t = (h < 10 ? "0" : "") + String(h);
+    else t = String(h % 12 == 0 ? 12 : h % 12);
+    t += (m < 10 ? ":0" : ":") + String(m);
+    if(!clockIs24) t += mins < 720 ? "am" : "pm";
+    screenDrawText(screenBuf, t, 127 - screenTextWidth(t, 1), 4, 1);
+  }
+  uint64_t panels[14] = {};
+  for(int p = 0; p < MATRIXESNUM && p < 14; p++) {
+    uint64_t w = 0;
+    for(int r = 0; r < 8; r++) for(int c = 0; c < 8; c++)
+      if(mx.getPoint(r, c + p * 8)) w |= 1ULL << (r * 8 + c);
+    panels[p] = w;
+  }
+  screenDrawHalfFace(screenBuf, panels, 2, 23, 1);
+  screenDrawText(screenBuf, raveMode ? F("SPECTRUM") : F("VU BAR"), 42, 24, 1);
+  bool hearing = raveUseMic && (!micIs("I2S") || micI2SReady);
+  screenDrawIcon(screenBuf, hearing ? "mic" : "micOff", 42, 36, 1);
+  screenDrawText(screenBuf, hearing ? F("mic") : F("no mic"), 52, 36, 1);
+  //How loud the last second got: an outline, filled to the peak
+  for(int x = 42; x <= 125; x++) { screenBuf[(49 >> 3) * 128 + x] |= 1 << (49 & 7); screenBuf[(58 >> 3) * 128 + x] |= 1 << (58 & 7); }
+  for(int y = 49; y <= 58; y++) { screenBuf[(y >> 3) * 128 + 42] |= 1 << (y & 7); screenBuf[(y >> 3) * 128 + 125] |= 1 << (y & 7); }
+  int fill = (int)(constrain(raveLoudPeak, 0.0f, 1.0f) * 80 + 0.5f);
+  for(int x = 44; x < 44 + fill; x++)
+    for(int y = 51; y <= 56; y++) screenBuf[(y >> 3) * 128 + x] |= 1 << (y & 7);
+  raveLoudPeak = 0;
+  if(!raveScreenDrawn) screenPrevValid = false;   //coming from the layout: send all of it
+  screenPush();
   raveScreenDrawn = true;
 }
 
@@ -4685,6 +4738,9 @@ static void raveStart() {
   raveActive = true;
   raveScreenDrawn = false;
   raveLastFrame = 0;
+  raveGapMax = 0;
+  raveLoudPeak = 0;
+  screenSendMaxUs = 0;
   logPrint(String(F("[I] Rave mode: ")) + (raveMode ? "spectrum" : "VU bar") +
            (raveUseMic ? ", from the mic" : ", mic off"));
 }
@@ -4694,7 +4750,10 @@ static void raveStop() {
   raveScreenDrawn = false;
   screenPrevValid = false;
   if(raveFaceDrawable()) setAllVisor(visorLedsNEW, 0, currentVisorFrame);   //the face's own maw back
-  logPrint(F("[I] Rave mode: off"));
+  //The maw asks for a frame every 33 ms, so a longest wait near that means nothing held it up
+  logPrint(String(F("[I] Rave mode: off. Longest wait between maw frames ")) + String(raveGapMax) +
+           F(" ms; longest screen send ") + String(screenSendMaxUs / 1000.0f, 1) +
+           (screenTaskH ? F(" ms, on the other core") : F(" ms, in the loop")));
 }
 
 void setAllVisor(struct CRGB *ledArray, long ledColor, int visorFrame) {
@@ -5522,8 +5581,8 @@ void screenTick() {
     lastScreenDraw = 0;
     if(!screenHasLayout()) oledFlipReq = true;   //the original screen only redraws itself when told to
   }
-  if(raveActive) {                         //RAVE MODE: drawn once, then nothing until it stops
-    if(!raveScreenDrawn) raveScreen();
+  if(raveActive) {                         //RAVE MODE: its own screen, once a second
+    raveScreen();
     return;
   }
   if(!screenHasLayout()) return;
@@ -5619,30 +5678,84 @@ void screenTick() {
   screenPush();
 }
 
+//--------------------------------//The inside screen's sender, on the other core
+//Sending pixels is slow - a whole screen is about 30 ms of I2C at 400 kHz - and it used to happen
+//right in the loop that also draws the fourteen panels, so a big redraw held the face up. Now the
+//loop only works out which rows changed and hands a copy over; this task, on core 0 beside WiFi
+//and Bluetooth, does the slow part, and the loop never waits for the screen.
+//The sensors on the same two wires stay safe: Wire holds its own lock for each transaction, so a
+//boop reading at worst waits for the few bytes the screen is in the middle of sending. And the
+//screen itself is locked inside oled.cpp, so the loop changing its brightness never lands halfway
+//through a send.
+static uint8_t screenOut[128 * 8];        //the copy being handed over
+static uint8_t screenOutDirty = 0;        //bit n: page n still has to go
+static portMUX_TYPE screenOutMux = portMUX_INITIALIZER_UNLOCKED;
+
+//Each run of changed rows is sent on its own rather than everything between the first and the
+//last. A clock at the top and a bar at the bottom both moving is otherwise indistinguishable from
+//the whole screen changing, and costs just as much.
+static void screenSendPages(const uint8_t *buf, uint8_t dirty) {
+  uint32_t t0 = micros();
+  if(dirty == 0xFF) oled.blit(buf);
+  else for(int pg = 0; pg < 8; ) {
+    if(!((dirty >> pg) & 1)) { pg++; continue; }
+    int run = pg;
+    while(run < 8 && ((dirty >> run) & 1)) run++;
+    oled.blitPages(buf, pg, run - 1);
+    pg = run;
+  }
+  uint32_t dt = micros() - t0;
+  if(dt > screenSendMaxUs) screenSendMaxUs = dt;
+}
+
+static void screenTask(void *) {
+  static uint8_t buf[128 * 8];
+  for(;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    portENTER_CRITICAL(&screenOutMux);
+    uint8_t dirty = screenOutDirty;
+    screenOutDirty = 0;
+    if(dirty) memcpy(buf, screenOut, sizeof(buf));
+    portEXIT_CRITICAL(&screenOutMux);
+    //A new picture handed over while this one is going just waits for the next turn, and only
+    //the newest copy is ever sent: a slow screen drops frames, it never falls behind.
+    if(dirty) screenSendPages(buf, dirty);
+  }
+}
+
+static void screenTaskStart() {
+  if(screenTaskH) return;
+  //Priority 1, under WiFi and Bluetooth: it spends nearly all its time waiting on the wire anyway
+  if(xTaskCreatePinnedToCore(screenTask, "screen", 4096, nullptr, 1, &screenTaskH, 0) != pdPASS) {
+    screenTaskH = nullptr;
+    logPrint(F("[E] Screen sender did not start; the screen is sent from the loop instead"));
+  }
+}
+
+void screenSend(uint8_t pages) {
+  if(!pages) return;
+  if(!screenTaskH) { screenSendPages(screenBuf, pages); return; }   //no sender: the old way
+  portENTER_CRITICAL(&screenOutMux);
+  memcpy(screenOut, screenBuf, sizeof(screenOut));
+  screenOutDirty |= pages;
+  portEXIT_CRITICAL(&screenOutMux);
+  xTaskNotifyGive(screenTaskH);
+}
+
 void screenPush() {
-  //Only the rows that actually changed go down the wire. A whole-screen push is about 30 ms of
-  //blocked I2C, and the panels are drawn from this same loop, so pushing all of it for a redraw
-  //that moved one line of text shows up in the face as a stutter.
+  //Only the rows that actually changed go down the wire
   if(!screenPrevValid) {                 //first draw after a reload: send the lot
     memcpy(screenPrev, screenBuf, sizeof(screenBuf));
     screenPrevValid = true;
-    oled.blit(screenBuf);
+    screenSend(0xFF);
     return;
   }
-  //Each run of changed rows is sent on its own rather than everything between the first and the
-  //last. A clock at the top and a bar at the bottom both moving is otherwise indistinguishable
-  //from the whole screen changing, and costs just as much.
-  int pushed = 0;
-  for(int pg = 0; pg < 8; ) {
-    if(memcmp(screenBuf + pg * 128, screenPrev + pg * 128, 128) == 0) { pg++; continue; }
-    int run = pg;
-    while(run < 8 && memcmp(screenBuf + run * 128, screenPrev + run * 128, 128) != 0) run++;
-    oled.blitPages(screenBuf, pg, run - 1);
-    pushed += run - pg;
-    pg = run;
-  }
-  if(!pushed) return;                    //nothing changed: don't push pixels at all
+  uint8_t dirty = 0;
+  for(int pg = 0; pg < 8; pg++)
+    if(memcmp(screenBuf + pg * 128, screenPrev + pg * 128, 128) != 0) dirty |= 1 << pg;
+  if(!dirty) return;                     //nothing changed: don't push pixels at all
   memcpy(screenPrev, screenBuf, sizeof(screenBuf));
+  screenSend(dirty);
 }
 
 void loop() {
@@ -6145,10 +6258,13 @@ void loop() {
   if(raveStopReq) { raveStopReq = false; raveStartReq = false; if(raveActive) raveStop(); }
   if(raveStartReq) { raveStartReq = false; if(!raveActive) raveStart(); }
   if(raveActive && millis() - raveLastFrame >= RAVE_FRAME_MS) {
+    //How late this frame is: the number that says whether anything is holding the maw up
+    if(raveLastFrame) raveGapMax = max(raveGapMax, millis() - raveLastFrame);
     raveLastFrame = millis();
     if(!raveUseMic) raveComputeSynth();
     else if(raveMode == 0) raveComputeVu();
     else raveComputeSpectrum();
+    raveScreenNote();
     if(raveFaceDrawable()) setAllVisor(visorLedsNEW, 0, currentVisorFrame);
   }
   //Serial.println(">SPK1:"+String(micros()-looptime));

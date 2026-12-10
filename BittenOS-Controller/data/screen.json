@@ -4,17 +4,6 @@
  "yellowAt": "top",
  "elements": [
   {
-   "type": "value",
-   "source": "face",
-   "prefix": "",
-   "suffix": "",
-   "x": 64,
-   "y": 0,
-   "size": 2,
-   "align": "center",
-   "show": "notBooped"
-  },
-  {
    "type": "icon",
    "icon": "wifi",
    "x": 1,
@@ -29,6 +18,28 @@
    "suffix": "",
    "x": 10,
    "y": 4,
+   "size": 1,
+   "align": "left",
+   "show": "notBooped"
+  },
+  {
+   "type": "value",
+   "source": "clock",
+   "prefix": "",
+   "suffix": "",
+   "x": 78,
+   "y": 0,
+   "size": 2,
+   "align": "right",
+   "show": "notBooped"
+  },
+  {
+   "type": "value",
+   "source": "clockAmPm",
+   "prefix": "",
+   "suffix": "",
+   "x": 81,
+   "y": 7,
    "size": 1,
    "align": "left",
    "show": "notBooped"
@@ -129,9 +140,21 @@
   },
   {
    "type": "face",
-   "x": 46,
+   "x": 2,
    "y": 35,
    "size": 1,
+   "show": "always"
+  },
+  {
+   "type": "value",
+   "source": "face",
+   "prefix": "",
+   "suffix": "",
+   "x": 82,
+   "y": 40,
+   "size": 2,
+   "align": "center",
+   "fit": 88,
    "show": "always"
   }
  ]
