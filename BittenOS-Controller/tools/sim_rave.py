@@ -24,12 +24,15 @@ FFT_N = 256             # RAVE_FFT
 BANDS = 16              # RAVE_BANDS
 RING = 512              # RAVE_RING
 # band edges in FFT bins (62.5 Hz each); log spaced, at least one bin a band. Bin 0 is DC.
-EDGES = [1, 2, 3, 4, 5, 6, 7, 8, 11, 15, 21, 28, 38, 52, 70, 94, 128]
+EDGES = [1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 19, 24, 30, 38, 48, 60]   # to 3.75 kHz
 GATE = 4.0              # RAVE_GATE: counts of swing that never count as sound
 VU_MIN_PEAK = 60.0      # RAVE_VU_MIN_PEAK
 SPEC_MIN_PEAK = 1500.0  # RAVE_SPEC_MIN_PEAK
-FALL = 0.94             # how fast the peak sinks back, per frame
-CURVE = 0.5             # the hearing-shaped curve
+FALL = 0.985            # how fast the peak sinks back, per frame (1.5 s to halve)
+CURVE = 0.75            # RAVE_CURVE: the VU bar's
+SPEC_CURVE = 1.0        # RAVE_SPEC_CURVE
+SPEC_SHARE = 0.08       # RAVE_SPEC_SHARE: a band's scale never under this much of the loudest's
+ATTACK, SPEC_RELEASE = 0.80, 0.60
 
 
 # ---------------------------------------------------------------- the FFT, as written in C
@@ -78,6 +81,7 @@ class Rave:
         self.band_floor = [-1.0] * BANDS
         self.spec_peak = 0.0
         self.band = [0.0] * BANDS
+        self.band_peak = [0.0] * BANDS
 
     def vu(self, swing):
         s = float(swing)
@@ -105,10 +109,14 @@ class Rave:
                 self.band_floor[b] = v
             else:
                 self.band_floor[b] += (v - self.band_floor[b]) * 0.002
-            s = v - self.band_floor[b] * 1.5 - GATE * 64.0
+            s = v - self.band_floor[b] - GATE * 64.0
             raw.append(max(0.0, s))
         self.spec_peak = max(max(raw), self.spec_peak * FALL, SPEC_MIN_PEAK)
-        self.band = [min(1.0, x / self.spec_peak) ** CURVE for x in raw]
+        for b in range(BANDS):                        # each band against its own loudest
+            self.band_peak[b] = max(raw[b], self.band_peak[b] * FALL)
+            scale = max(self.band_peak[b], self.spec_peak * SPEC_SHARE, SPEC_MIN_PEAK)
+            t = min(1.0, raw[b] / scale) ** SPEC_CURVE
+            self.band[b] += (t - self.band[b]) * (ATTACK if t > self.band[b] else SPEC_RELEASE)
 
 
 # ---------------------------------------------------------------- the sound
