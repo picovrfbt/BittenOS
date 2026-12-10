@@ -20,7 +20,8 @@ import numpy as np
 RATE = 16000
 WINDOW_MS = 25          # MIC_WINDOW_MS: the speech block's peak-to-peak window
 FRAME_MS = 33           # RAVE_FRAME_MS
-FFT_N = 256             # RAVE_FFT
+FFT_N = 512             # RAVE_FFT
+FFT_NORM = 256.0 / FFT_N
 BANDS = 16              # RAVE_BANDS
 RING = 512              # RAVE_RING
 # band edges in FFT bins (62.5 Hz each); log spaced, at least one bin a band. Bin 0 is DC.
@@ -32,7 +33,12 @@ FALL = 0.985            # how fast the peak sinks back, per frame (1.5 s to halv
 CURVE = 0.75            # RAVE_CURVE: the VU bar's
 SPEC_SHARE = 0.03       # RAVE_SPEC_SHARE: a band's scale never under this much of the loudest's
 SPEC_BAND_MIN = 600.0   # RAVE_SPEC_BAND_MIN
-SPEC_LIFT = 1.4         # RAVE_SPEC_LIFT
+SPEC_LIFT = 2.2         # RAVE_SPEC_LIFT
+SPEC_ATTACK = 0.65      # RAVE_SPEC_ATTACK
+SPEC_BLEND = 0.4        # RAVE_SPEC_BLEND
+KICK_RATIO, KICK_GAP = 1.5, 6
+THUMP_ROWS, THUMP_REACH, THUMP_FALL = 3.5, 5.0, 0.7
+TOP_HOLD, TOP_REST = 4, 8
 ATTACK = 0.80
 SPEC_DROP = 0.85 / 8  # RAVE_SPEC_DROP: a spectrum bar slides down this much a frame
 SPEC_SHARED = 0.6       # RAVE_SPEC_SHARED: this much of the bands' average is taken off each
@@ -85,6 +91,11 @@ class Rave:
         self.spec_peak = 0.0
         self.band = [0.0] * BANDS
         self.band_peak = [0.0] * BANDS
+        self.smooth = [0.0] * BANDS
+        self.high = [0] * BANDS
+        self.tired = [0] * BANDS
+        self.bass_avg = self.bass_prev = self.thump = 0.0
+        self.kick_gap = 99
 
     def vu(self, swing):
         s = float(swing)
@@ -107,7 +118,8 @@ class Rave:
         mag = [math.hypot(re[k], im[k]) for k in range(FFT_N // 2 + 1)]
         raw = []
         for b in range(BANDS):
-            v = max(mag[EDGES[b]:EDGES[b + 1]]) * TILT[b]
+            lo, hi = int(EDGES[b] / FFT_NORM + 0.5), int(EDGES[b + 1] / FFT_NORM + 0.5)
+            v = max(mag[lo:hi]) * TILT[b] * FFT_NORM
             if self.band_floor[b] < 0 or v < self.band_floor[b]:
                 self.band_floor[b] = v
             else:
@@ -121,12 +133,34 @@ class Rave:
             scale = max(self.band_peak[b], self.spec_peak * SPEC_SHARE, SPEC_BAND_MIN)
             ts.append(min(1.0, raw[b] / scale))
         shared = sum(ts) / BANDS * SPEC_SHARED        # off after scaling, not off the raw levels
+        t = [min(1.0, max(0.0, x - shared) * SPEC_LIFT) for x in ts]
+        blended = [min(1.0, (1 - SPEC_BLEND) * t[b] + SPEC_BLEND * 0.5 * (t[max(b - 1, 0)] + t[min(b + 1, BANDS - 1)]))
+                   for b in range(BANDS)]
+        bass = raw[0] + raw[1] + raw[2]                # the kick
+        self.kick_gap = min(255, self.kick_gap + 1)
+        if (self.bass_avg > 0 and bass > self.bass_avg * KICK_RATIO and bass > self.bass_prev * 1.15
+                and self.kick_gap >= KICK_GAP and bass > SPEC_MIN_PEAK):
+            self.thump = max(self.thump, min(1.0, (bass / self.bass_avg - 1) / 1.5))
+            self.kick_gap = 0
+        self.bass_avg += (bass - self.bass_avg) * 0.05
+        self.bass_prev = bass
         for b in range(BANDS):
-            t = min(1.0, max(0.0, ts[b] - shared) * SPEC_LIFT)
-            if t > self.band[b]:
-                self.band[b] += (t - self.band[b]) * ATTACK
+            v = blended[b]
+            if self.tired[b]:
+                v = min(v, 5 / 8)
+            if v > self.smooth[b]:
+                self.smooth[b] += (v - self.smooth[b]) * SPEC_ATTACK
             else:
-                self.band[b] = max(t, self.band[b] - SPEC_DROP)
+                self.smooth[b] = max(v, self.smooth[b] - SPEC_DROP)
+            shape = max(0.0, 1 - b / THUMP_REACH)
+            self.band[b] = min(1.0, self.smooth[b] + self.thump * THUMP_ROWS / 8 * shape)
+            self.high[b] = self.high[b] + 1 if self.band[b] >= 6.5 / 8 else 0
+            if self.high[b] > TOP_HOLD:
+                self.tired[b] = TOP_REST
+                self.high[b] = 0
+            elif self.tired[b]:
+                self.tired[b] -= 1
+        self.thump *= THUMP_FALL
 
 
 # ---------------------------------------------------------------- the sound

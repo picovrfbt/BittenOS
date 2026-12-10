@@ -4077,7 +4077,8 @@ void endBoop() { //the paw has gone: now pop the total up, over the face the boo
 //Every number below was checked in simulation against these raw counts before it was written:
 //silence dark in both modes, quiet talking showing, music filling the maw, bass at the nose.
 #define RAVE_FRAME_MS 33                  //30 frames a second
-#define RAVE_FFT 256                      //16 ms of audio, 62.5 Hz a bin
+#define RAVE_FFT 512                      //32 ms of audio, 31.25 Hz a bin: steadier than 256 was
+#define RAVE_FFT_NORM (256.0f / RAVE_FFT) //keeps every level below in the units they were tuned in
 #define RAVE_BANDS 16                     //one column each with a blank between: 32 wide
 #define RAVE_GATE 4.0f                    //counts of swing that never count as sound
 #define RAVE_VU_MIN_PEAK 60.0f
@@ -4091,12 +4092,27 @@ void endBoop() { //the paw has gone: now pop the total up, over the face the boo
 #define RAVE_CURVE 0.75f
 #define RAVE_SPEC_SHARE 0.03f             //a band's scale never drops below this much of the loudest's
 #define RAVE_SPEC_BAND_MIN 600.0f         //nor below this: what keeps a quiet room's hiss off the maw
-#define RAVE_SPEC_LIFT 1.4f               //back up to height after the shared part comes off
+#define RAVE_SPEC_LIFT 2.2f               //back up to height after the shared part and the blend
+#define RAVE_SPEC_ATTACK 0.65f            //a rise takes two or three frames to land, not one
+#define RAVE_SPEC_BLEND 0.4f              //how much of each column comes from its two neighbours
+//The bass thump: a kick is the bottom three bands jumping well over their own recent level. It adds
+//a punch out of the nose, strongest there and gone by RAVE_THUMP_REACH columns out, fading fast.
+#define RAVE_KICK_RATIO 1.5f              //this many times the recent bass level
+#define RAVE_KICK_GAP 6                   //frames before another kick can count (200 ms)
+#define RAVE_THUMP_ROWS 3.5f
+#define RAVE_THUMP_REACH 5.0f
+#define RAVE_THUMP_FALL 0.7f              //each frame it keeps this much: gone in about a tenth of a second
+//No bar sits near the top for long: after this many frames at 6.5 rows or more it is sent down, and
+//is held to 5 rows for RAVE_TOP_REST frames before it may climb that high again.
+#define RAVE_TOP_HOLD 4                   //~150 ms
+#define RAVE_TOP_REST 8
 //A spectrum bar jumps up at once and then slides down at a steady speed, like a hardware equaliser:
 //this many rows of eight a frame, so a full bar drains in about a third of a second. Letting it fall
 //by a share of its height instead (0.6 a frame) made it blink out between hits, and on the panels
 //that read as jumpy. Chosen by eye against the rave recording.
 #define RAVE_SPEC_DROP (0.85f / 8.0f)
+static float raveSmooth[RAVE_BANDS], raveBassAvg = 0, raveBassPrev = 0, raveThump = 0;
+static uint8_t raveHigh[RAVE_BANDS], raveTired[RAVE_BANDS], raveKickGap = 99;
 //How much of what every band shares right now is taken off each. Next to the speakers the mic
 //overloads, and an overloaded mic hears every pitch at once: the maw became a flat block four rows
 //high (seen on video, 2026-12). Taking off the shared part leaves the bands that stand out, so it
@@ -4106,18 +4122,14 @@ void endBoop() { //the paw has gone: now pop the total up, over the face the boo
 //Log spaced, at least one bin a band, from 62 Hz to 3.75 kHz. Bin 0 is the DC offset and is skipped.
 //It used to reach 8 kHz, but at a real rave (2026-12-05) the mask's mic, behind the fur, heard
 //nearly nothing over about 1 kHz: the ear half of the maw sat at one dot all night.
+//In 62.5 Hz steps, whatever RAVE_FFT is, so the tilt below stays as tuned; the bins are scaled to it.
 static const uint8_t RAVE_EDGES[RAVE_BANDS + 1] = {1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 15, 19, 24, 30, 38, 48, 60};
+#define RAVE_BIN(e) ((int)((e) / RAVE_FFT_NORM + 0.5f))
 int raveSwingIn = 0;                      //the newest peak-to-peak window, from the speech block
 static float raveVuFloor = -1, raveVuPeak = 0, raveLevel = 0, raveHold = 0;
 static float raveBandFloor[RAVE_BANDS], raveBand[RAVE_BANDS], raveSpecPeak = 0, raveBandPeak[RAVE_BANDS];
 //What the mic heard this session, logged when rave mode stops: enough to tune it from, without video
 static uint32_t raveStatFrames = 0, raveStatFull = 0, raveStatSum[RAVE_BANDS];
-//The raw band value snaps about frame to frame. These two numbers are all the smoothing there is:
-//take nearly all of a rise at once so a kick still hits on the frame it arrives, and rather less of
-//a fall so the bar reads as falling rather than blinking out. No peak caps - a single pixel hanging
-//over a bar needs more than eight rows to read as anything but noise.
-#define RAVE_ATTACK 0.80f                 //how much of a rise is taken in one frame: nearly all of it
-#define RAVE_RELEASE 0.40f                //and how much of a fall
 static float raveHann[RAVE_FFT], raveTilt[RAVE_BANDS];
 static bool raveTablesReady = false, raveScreenDrawn = false;
 static unsigned long raveLastFrame = 0;
@@ -4463,7 +4475,7 @@ static void raveComputeVu() {
 
 static void raveComputeSpectrum() {
   if(!raveTablesReady) raveTables();
-  static float re[RAVE_FFT], im[RAVE_FFT];                      //static: 2 KB off the loop's stack
+  static float re[RAVE_FFT], im[RAVE_FFT];                      //static: 4 KB off the loop's stack
   for(int i = 0; i < RAVE_FFT; i++) {
     re[i] = raveRing[(raveRingAt + RAVE_RING - RAVE_FFT + i) % RAVE_RING] * raveHann[i];
     im[i] = 0.0f;
@@ -4472,8 +4484,8 @@ static void raveComputeSpectrum() {
   float raw[RAVE_BANDS], top = 0;
   for(int b = 0; b < RAVE_BANDS; b++) {
     float v = 0;
-    for(int k = RAVE_EDGES[b]; k < RAVE_EDGES[b + 1]; k++) v = max(v, sqrtf(re[k] * re[k] + im[k] * im[k]));
-    v *= raveTilt[b];
+    for(int k = RAVE_BIN(RAVE_EDGES[b]); k < RAVE_BIN(RAVE_EDGES[b + 1]); k++) v = max(v, sqrtf(re[k] * re[k] + im[k] * im[k]));
+    v *= raveTilt[b] * RAVE_FFT_NORM;
     if(raveBandFloor[b] < 0 || v < raveBandFloor[b]) raveBandFloor[b] = v;
     else raveBandFloor[b] += (v - raveBandFloor[b]) * 0.002f;
     raw[b] = max(0.0f, v - raveBandFloor[b] - RAVE_GATE * 64.0f);
@@ -4494,17 +4506,41 @@ static void raveComputeSpectrum() {
   //The shared part comes off after each band is on its own scale. Taken off the raw levels it was
   //the bass's size, and wiped out the quieter top bands completely.
   shared = shared / RAVE_BANDS * RAVE_SPEC_SHARED;
+  for(int b = 0; b < RAVE_BANDS; b++) t[b] = min(1.0f, max(0.0f, t[b] - shared) * RAVE_SPEC_LIFT);
+  //Blend each column a little with its neighbours, so one can't spike alone beside flat ones: that
+  //was most of what read as random jumping.
+  float blended[RAVE_BANDS];
+  for(int b = 0; b < RAVE_BANDS; b++) {
+    float l = t[b > 0 ? b - 1 : b], r = t[b < RAVE_BANDS - 1 ? b + 1 : b];
+    blended[b] = min(1.0f, (1.0f - RAVE_SPEC_BLEND) * t[b] + RAVE_SPEC_BLEND * 0.5f * (l + r));
+  }
+  //The kick, from the raw bass rather than the scaled bands, so it is a real jump in the low end
+  float bass = raw[0] + raw[1] + raw[2];
+  if(raveKickGap < 255) raveKickGap++;
+  if(raveBassAvg > 0 && bass > raveBassAvg * RAVE_KICK_RATIO && bass > raveBassPrev * 1.15f &&
+     raveKickGap >= RAVE_KICK_GAP && bass > RAVE_SPEC_MIN_PEAK) {
+    raveThump = max(raveThump, min(1.0f, (bass / raveBassAvg - 1.0f) / 1.5f));
+    raveKickGap = 0;
+  }
+  raveBassAvg += (bass - raveBassAvg) * 0.05f;
+  raveBassPrev = bass;
   bool full = false;
   for(int b = 0; b < RAVE_BANDS; b++) {
-    float v = min(1.0f, max(0.0f, t[b] - shared) * RAVE_SPEC_LIFT);
-    //A kick lands on the frame it arrives, which is the whole point of the hit; the bar then glides
-    //back down at RAVE_SPEC_DROP rather than vanishing.
-    if(v > raveBand[b]) raveBand[b] += (v - raveBand[b]) * RAVE_ATTACK;
-    else raveBand[b] = max(v, raveBand[b] - RAVE_SPEC_DROP);
+    float v = blended[b];
+    if(raveTired[b]) v = min(v, 5.0f / 8.0f);   //resting after a stretch near the top
+    //Rises land over two or three frames; falls slide down at a steady speed rather than vanishing
+    if(v > raveSmooth[b]) raveSmooth[b] += (v - raveSmooth[b]) * RAVE_SPEC_ATTACK;
+    else raveSmooth[b] = max(v, raveSmooth[b] - RAVE_SPEC_DROP);
+    float shape = max(0.0f, 1.0f - b / RAVE_THUMP_REACH);
+    raveBand[b] = min(1.0f, raveSmooth[b] + raveThump * RAVE_THUMP_ROWS / 8.0f * shape);
+    if(raveBand[b] >= 6.5f / 8.0f) raveHigh[b]++; else raveHigh[b] = 0;
+    if(raveHigh[b] > RAVE_TOP_HOLD) { raveTired[b] = RAVE_TOP_REST; raveHigh[b] = 0; }
+    else if(raveTired[b]) raveTired[b]--;
     int h = (int)(raveBand[b] * 8.0f + 0.5f);
     raveStatSum[b] += h;
     if(h >= 8) full = true;
   }
+  raveThump *= RAVE_THUMP_FALL;
   raveStatFrames++;
   if(full) raveStatFull++;
 }
@@ -4765,7 +4801,10 @@ static void raveComputeSynth() {
 //and a peak left over from before, or from the made-up groove, would be wrong for a while.
 static void raveReset() {
   raveVuFloor = -1; raveVuPeak = 0; raveLevel = 0; raveHold = 0; raveSpecPeak = 0;
-  for(int b = 0; b < RAVE_BANDS; b++) { raveBandFloor[b] = -1; raveBand[b] = 0; raveBandPeak[b] = 0; }
+  for(int b = 0; b < RAVE_BANDS; b++) {
+    raveBandFloor[b] = -1; raveBand[b] = 0; raveBandPeak[b] = 0; raveSmooth[b] = 0; raveHigh[b] = 0; raveTired[b] = 0;
+  }
+  raveBassAvg = 0; raveBassPrev = 0; raveThump = 0; raveKickGap = 99;
 }
 
 static bool raveFaceDrawable() {
