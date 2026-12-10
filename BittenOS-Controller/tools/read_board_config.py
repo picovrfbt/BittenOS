@@ -1,5 +1,9 @@
 """Pull the mask's own settings out of a filesystem image read back off the board.
 
+For a flash, use prepare_board_fs.py instead: it keeps the settings AND the mask's own set of
+faces (deleted ones stay deleted), and checks the built image before it is flashed. This one is
+still handy for --list, or just to see the settings.
+
 Flashing the filesystem over USB replaces everything on it, settings included. The way round
 that is to read the board's filesystem first, take its config.json, and build the new image on
 top of that - so the faces and web pages are new and the settings are the ones the mask already
