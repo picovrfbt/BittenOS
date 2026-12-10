@@ -426,13 +426,11 @@ going back on, and the fan curve idea went with it. GPIO 13 is free.
       buttons, instant, no pairing). ESP-NOW is the better mask remote.
 - [ ] **INA219 power monitor** — real watts on the System tab, and a sane ceiling for
       auto-brightness's Highest setting. The OLED code already has a slot for it.
-- [ ] **Settings menu on the inside screen** — a "Settings menu" button action (e.g. hold 3 s, or
-      remote C double). Press = down, hold = change/open, double = back; numbers edit in place;
-      saves on leaving, closes after 20 s. ON HOLD. Sections (sketch v2): Brightness, Auto bright,
-      Rave (start/stop, style, use mic, cheek meter, cheek drive), Features (boop, counter, boop light,
-      tilt, talk mouth, mouth bob, transitions, wake flicker, boot bar), Face rotation, Lights, Sleep
-      (+deep sleep), Connections (phone alerts, old BLE remote, home WiFi), Restart. Typing (WiFi, phrases) stays in the app. Firmware only, ~300
-      lines. Clickable sketch in the mask's real font: Claude artifact "Inside-screen settings".
+- [x] **Settings menu on the inside screen** — BUILT 2026-12-10 (not flashed). Tap-then-hold opens it
+      (also a "Inside-screen menu" button action for the remote). Press = next, hold = pick, closes after
+      20 s and saves. Texts, Rave mode, Games & eggs, Features, Brightness, Panels. Texts and calls no
+      longer take the button when they arrive; tap-then-hold opens them. Still to add if wanted: face
+      rotation, sleep times, connections, restart.
 - [ ] **Full app over Bluetooth (maybe)** — not sure yet. Move the full app's everyday controls
       (faces, brightness, switches, settings, status, health) onto the Bluetooth link Link uses, so
       the protogen phone keeps its normal internet instead of sitting on the mask's WiFi. WiFi only

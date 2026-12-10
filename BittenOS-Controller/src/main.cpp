@@ -651,6 +651,10 @@ unsigned long eggLastPress = 0;
 String eggBackTo = "";
 volatile bool oledBrightReq = false;     //set when Screen brightness is changed
 void screenTick();
+//The inside-screen menu (further down, with the phone code it shares the screen with)
+bool menuOpen = false;
+void menuOpenNow(); void menuClose(); void menuStep(); void menuGesture();
+bool menuButtonStep(bool pressed, bool released);
 inline bool oledLegacy(); //the old screen writes, only when no layout is loaded
 uint32_t loopCount = 0, loopsPerSec = 0; unsigned long loopRateStart = 0; //loop() runs per second, for the system monitor
 uint16_t currentEarsFrame = 0, currentVisorFrame = 0; //frame indexes: scrolling text can have hundreds of frames
@@ -2805,6 +2809,7 @@ void showPhrase(int slot) {
 //Runs on the loop task, so it is free to load faces and touch the panels.
 
 void doButtonAction(const String &action, const String &face, int phraseSlot) {
+  if(action == "menu") { menuGesture(); return; }  //the same as tap-then-hold on the side button, even mid-game
   if(dinoActive) { dinoJumpReq = true; return; }   //while a game runs the button jumps, whatever it is set to
   if(deathActive) { deathEnd(); return; }          //a press brings it straight back
   if(slotActive) {                                 //the reels spin on their own: nothing to press,
@@ -3266,6 +3271,7 @@ static void slotRender() {
 //The wearer's view. Drawn straight into the screen buffer rather than through a designed layout,
 //so the egg works on any mask without anyone having to add elements for it in the designer.
 static void slotScreen() {
+  if(menuOpen) return;                     //the menu has the screen
   if(!cfg.oledEna || !oledInitDone) return;
   memset(screenBuf, 0, 128 * 8);
   auto px = [&](int x, int y) {
@@ -3787,6 +3793,27 @@ bool btnHeld = false, btnLongDone = false; //button: held down now / hold action
 #define BTN_DOUBLE_MS 260
 bool btnWaitingSingle = false;
 unsigned long btnFirstRelease = 0;
+//Tap, then press and hold: the menu gesture. Nothing the button does already starts that way - a
+//hold on its own is still the hold, a quick double is still the double - so it never gets in the
+//way. If the tap had already done its single-press job (a new face), that is put back.
+#define BTN_TAPHOLD_GAP 400               //the second press has to come this soon after the tap
+#define BTN_TAPHOLD_MS 600                //and be held this long
+bool btnTapHold = false;
+unsigned long btnLastRelease = 0, btnTapAt = 0, btnTapRel = 0;
+String btnTapFace; bool btnTapDisplay = true;
+static void btnTapNote() {
+  if(dinoActive || slotActive || deathActive) { btnTapAt = 0; return; }   //the press went to the game: nothing to put back
+  btnTapAt = millis(); btnTapFace = baseFace(); btnTapDisplay = displayOn; }
+static void btnTapUndo() {
+  if(!btnTapAt || btnTapAt < btnTapRel) return;   //only the gesture's own tap is put back, never an earlier press
+  btnTapAt = 0;
+  const String &a = cfg.btnShort;
+  if(a == "nextFace" || a == "prevFace" || a == "face") {
+    xSemaphoreTake(animQueueMutex, portMAX_DELAY);
+    animToLoad = btnTapFace;
+    xSemaphoreGive(animQueueMutex);
+  } else if(a == "displays" && displayOn != btnTapDisplay) { displayOn = btnTapDisplay; displayDirty = true; }
+}
 unsigned long lastImuRetry = 0, lastApdsRetry = 0; //sensor not found yet: when it was last looked for
 unsigned long lastOledRetry = 0, lastMicRetry = 0, lastHealthAt = 0, micWantedSince = 0;
 
@@ -5136,6 +5163,10 @@ enum { PU_NONE, PU_PIN, PU_LINKED, PU_RING, PU_CALL, PU_DECLINED, PU_TEXT, PU_PI
 uint8_t phoneUi = PU_NONE;
 uint32_t phoneUiUntil = 0;                 //0 = stays until something moves it on
 bool phoneUiWas = false;                   //to put the normal screen back properly afterwards
+//An alert that just arrives only shows: the button stays the mask's, so a press meant for the next
+//face never answers a call or opens a reply by accident. Tap-then-hold (the menu gesture) opens it,
+//and from then on the button belongs to the call or the reply until it is done.
+bool phoneOwned = false;
 String phCallName;
 bool phCallRinging = false, phCallActive = false;
 uint32_t phCallStart = 0, phRingAt = 0;
@@ -5173,8 +5204,9 @@ void phoneSend(const String &s) {
   phoneTx->notify((const uint8_t *)s.c_str(), s.length(), phoneConn);
 }
 
-static void phoneShow(uint8_t ui, uint32_t forMs) {
+static void phoneShow(uint8_t ui, uint32_t forMs, bool owned = false) {
   phoneUi = ui;
+  phoneOwned = owned && ui != PU_NONE;
   phoneUiUntil = forMs ? millis() + forMs : 0;
 }
 
@@ -5222,13 +5254,13 @@ static void phoneListenStart() {
   phAdPred = 0; phAdIdx = 0; phAudSeq = 0;
   memset(phLevels, 0, sizeof(phLevels));
   phoneSend(String("listen") + PHONE_SEP + phKey);
-  phoneShow(PU_LISTEN, 0);
+  phoneShow(PU_LISTEN, 0, true);
   logPrint(F("[I] Phone: listening for a reply"));
 }
 static void phoneListenStop(bool keep) {
   if(!phListen) return;
   phListen = false;
-  if(keep) { phoneSend("stop"); phWaitText = "Working it out..."; phoneShow(PU_WAIT, 15000); }
+  if(keep) { phoneSend("stop"); phWaitText = "Working it out..."; phoneShow(PU_WAIT, 15000, true); }
   else phoneSend("cancel");
 }
 
@@ -5343,7 +5375,7 @@ static void phoneHandle(const String &msg) {
     case 'A':                                     //A name seconds: on a call (answered here or on the phone)
       phCallName = f[1]; phCallRinging = false; phCallActive = true;
       phCallStart = millis() - (uint32_t)f[2].toInt() * 1000UL;
-      if(phoneUi == PU_RING || phoneUi == PU_NONE) phoneShow(PU_CALL, 6000);
+      if(phoneUi == PU_RING || phoneUi == PU_NONE) phoneShow(PU_CALL, 6000, phoneOwned);
       break;
     case 'E':                                     //E: the call is over
       phCallRinging = phCallActive = false;
@@ -5356,7 +5388,7 @@ static void phoneHandle(const String &msg) {
       phTexts[0] = {f[1], f[2], f[3], f[4] == "1"};
       phTextCount++;
       uint8_t u = phoneUi;
-      if(u == PU_NONE || u == PU_TEXT || u == PU_DONE || u == PU_LINKED || u == PU_CALL) {
+      if(!phoneOwned && (u == PU_NONE || u == PU_TEXT || u == PU_DONE || u == PU_LINKED || u == PU_CALL)) {
         phKey = f[1]; phFrom = f[2];
         phoneShow(PU_TEXT, 10000);
       }
@@ -5375,7 +5407,7 @@ static void phoneHandle(const String &msg) {
       if(phoneUi == PU_WAIT || phoneUi == PU_LISTEN) {
         phListen = false;
         phHeard = f[1];
-        phoneShow(PU_CONFIRM, 30000);
+        phoneShow(PU_CONFIRM, 30000, phoneOwned);
       }
       break;
     case 'F':                                     //F reason: something went wrong on the phone
@@ -5391,13 +5423,13 @@ static void phoneHandle(const String &msg) {
 }
 
 //--- the button, while the phone has something to say. Returns true if it used the press.
-bool phoneWantsButton() { return phoneUi != PU_NONE || phCallRinging || phCallActive; }  //on a call, a press brings the call back up
+bool phoneWantsButton() { return phoneOwned && phoneUi != PU_NONE; }   //only once it was opened
 
 void phoneButton(bool hold) {
   switch(phoneUi) {
     case PU_RING:
       if(hold) { phoneSend("decline"); phCallRinging = false; phoneDoneScreen(PH_ICON_X, "DECLINED", phCallName, "sending your auto-text", 4000); }
-      else     { phoneSend("answer"); phCallRinging = false; phCallActive = true; phCallStart = millis(); phoneShow(PU_CALL, 6000); }
+      else     { phoneSend("answer"); phCallRinging = false; phCallActive = true; phCallStart = millis(); phoneShow(PU_CALL, 6000, true); }
       break;
     case PU_CALL:
       if(hold) { phoneSend("hangup"); phCallActive = false; phoneDoneScreen(PH_ICON_PHONE, "CALL ENDED", phCallName, "", 2500); }
@@ -5408,15 +5440,15 @@ void phoneButton(bool hold) {
       bool can = i >= 0 && phTexts[i].canReply;
       if(!can) { phoneShow(PU_NONE, 0); break; }
       if(hold) phoneListenStart();
-      else if(phReplyCount) { phPick = 0; phoneShow(PU_PICK, 20000); }
+      else if(phReplyCount) { phPick = 0; phoneShow(PU_PICK, 20000, true); }
       else phoneListenStart();                    //no quick replies set up: speaking is the only way
       break;
     }
     case PU_PICK:
       if(hold) {
         phoneSend(String("reply") + PHONE_SEP + phKey + PHONE_SEP + phReplies[phPick]);
-        phWaitText = "Sending..."; phoneShow(PU_WAIT, 10000);
-      } else { phPick = (phPick + 1) % max(1, phReplyCount); phoneShow(PU_PICK, 20000); }
+        phWaitText = "Sending..."; phoneShow(PU_WAIT, 10000, true);
+      } else { phPick = (phPick + 1) % max(1, phReplyCount); phoneShow(PU_PICK, 20000, true); }
       break;
     case PU_LISTEN: phoneListenStop(true); break;
     case PU_WAIT: phoneSend("cancel"); phoneShow(PU_NONE, 0); break;
@@ -5424,14 +5456,36 @@ void phoneButton(bool hold) {
       if(hold) { phoneSend("cancel"); phoneShow(PU_NONE, 0); }
       else {
         phoneSend(String("say") + PHONE_SEP + phKey + PHONE_SEP + phHeard);
-        phWaitText = "Sending..."; phoneShow(PU_WAIT, 10000);
+        phWaitText = "Sending..."; phoneShow(PU_WAIT, 10000, true);
       }
       break;
     default:
-      if(phCallRinging) { phoneShow(PU_RING, 0); break; }   //the alert was dismissed but it still rings
-      if(phCallActive) { phoneShow(PU_CALL, 6000); break; }
       phoneShow(PU_NONE, 0);
   }
+}
+
+//The menu gesture, while the phone has something up: open it. False if there was nothing to open.
+bool phoneGesture() {
+  if(!cfg.phoneEna) return false;
+  if(phCallRinging) { phoneShow(PU_RING, 0, true); return true; }
+  if(phoneUi == PU_TEXT && phTextFind(phKey) >= 0) { phoneShow(PU_TEXT, 20000, true); return true; }
+  if(phCallActive) { phoneShow(PU_CALL, 10000, true); return true; }
+  return false;
+}
+//From the menu's text list: open that text as if it had just come in and been opened
+void phoneOpenText(int i) {
+  if(i < 0 || i >= phTextCount) return;
+  phKey = phTexts[i].key; phFrom = phTexts[i].from;
+  phoneShow(PU_TEXT, 20000, true);
+}
+
+//Tap-then-hold: close the menu if it is open, else open whatever the phone has on screen, else the menu
+void menuGesture() {
+  if(menuOpen) { menuClose(); return; }
+  if(phoneOwned && phoneUi != PU_NONE) { phoneShow(PU_NONE, 0); return; }   //and it closes an opened reply
+  if(phoneGesture()) return;
+  if(!cfg.oledEna) return;                  //nothing to see it on
+  menuOpenNow();
 }
 
 //Called from the face button's read: takes the press over entirely while the phone wants it
@@ -5552,16 +5606,16 @@ static void phoneDraw(uint8_t *buf) {
     case PU_RING:
       phHeader(buf, PH_ICON_PHONE, "INCOMING CALL", "");
       phCenter(buf, phCallName, 22, screenTextWidth(phCallName, 2) <= 126 ? 2 : 1);
-      phCenter(buf, "press: answer", 44, 1);
-      phCenter(buf, "hold: decline", 55, 1);
+      if(phoneOwned) { phCenter(buf, "press: answer", 44, 1); phCenter(buf, "hold: decline", 55, 1); }
+      else phCenter(buf, "tap+hold: answer", 50, 1);
       break;
     case PU_CALL: {
       uint32_t s = (millis() - phCallStart) / 1000;
       char tm[12]; snprintf(tm, sizeof(tm), "%lu:%02lu", (unsigned long)(s / 60), (unsigned long)(s % 60));
       phHeader(buf, PH_ICON_PHONE, "ON CALL", tm);
       phCenter(buf, phCallName, 22, screenTextWidth(phCallName, 2) <= 126 ? 2 : 1);
-      phCenter(buf, "press: hide", 44, 1);
-      phCenter(buf, "hold: hang up", 55, 1);
+      if(phoneOwned) { phCenter(buf, "press: hide", 44, 1); phCenter(buf, "hold: hang up", 55, 1); }
+      else phCenter(buf, "tap+hold: hang up", 50, 1);
       break;
     }
     case PU_TEXT: {
@@ -5576,7 +5630,8 @@ static void phoneDraw(uint8_t *buf) {
       if(more.length()) screenDrawText(buf, more, 127 - screenTextWidth(more, 1), 4, 1);
       int lines = phWrap(t.body, 126, 1, L, 3);
       for(int k = 0; k < lines; k++) screenDrawText(buf, L[k], 1, 19 + k * 10, 1);
-      phCenter(buf, t.canReply ? (phReplyCount ? "press:reply hold:speak" : "press: speak a reply") : "press: dismiss", 55, 1);
+      if(!phoneOwned) phCenter(buf, t.canReply ? "tap+hold: reply" : "tap+hold: dismiss", 55, 1);
+      else phCenter(buf, t.canReply ? (phReplyCount ? "press:reply hold:speak" : "press: speak a reply") : "press: dismiss", 55, 1);
       break;
     }
     case PU_PICK: {
@@ -5635,10 +5690,271 @@ static void phoneCorner(uint8_t *buf) {
   phIcon(buf, ic, x, 4);
 }
 
+//--------------------------------//The settings menu on the inside screen, worked with the side button.
+//Opened by tap-then-hold (or a remote button set to "Menu"). Inside it: press = next, hold = pick.
+//It only covers the inside screen - the maw, boops, talking and the rest carry on underneath - and
+//it closes itself after MENU_IDLE_MS untouched. Anything changed is saved when it closes.
+enum { MP_MAIN, MP_TEXTS, MP_RAVE, MP_GAMES, MP_FEATURES, MP_BRIGHT };
+enum { MI_TEXTS, MI_RAVE, MI_GAMES, MI_FEATURES, MI_BRIGHT, MI_DISPLAYS, MI_EXIT,
+       MI_RAVE_GO, MI_RAVE_STYLE, MI_RAVE_MIC, MI_RAVE_CHEEK,
+       MI_DINO, MI_SLOTS, MI_SPIN, MI_DEATH, MI_EGG,
+       MI_F_BOOP, MI_F_COUNT, MI_F_LIGHT, MI_F_TILT, MI_F_TALK, MI_F_BOB, MI_F_CHEEKS, MI_F_BLUSH,
+       MI_F_SLEEP, MI_F_AUTOBRI, MI_F_TRANS,
+       MI_BACK, MI_TEXT0 };                 //MI_TEXT0 + n: the nth text
+#define MENU_IDLE_MS 20000
+#define MENU_HOLD_MS 600
+#define MENU_ROWS 4
+uint8_t menuPage = MP_MAIN;
+int menuCur = 0, menuTop = 0;
+uint32_t menuTouched = 0, menuHintUntil = 0;
+bool menuDirty = false, menuWas = false;
+bool menuBtnDown = false, menuBtnHoldDone = false;
+uint32_t menuBtnAt = 0;
+String menuNote; uint32_t menuNoteUntil = 0;   //a word in the header after picking something
+
+static int menuItems(uint8_t page, int *out) {
+  int n = 0;
+  bool maw = visorType == "MAX72XX";
+  switch(page) {
+    case MP_MAIN:
+      if(cfg.phoneEna) out[n++] = MI_TEXTS;
+      if(maw) out[n++] = MI_RAVE;
+      out[n++] = MI_GAMES; out[n++] = MI_FEATURES; out[n++] = MI_BRIGHT; out[n++] = MI_DISPLAYS;
+      out[n++] = MI_EXIT;
+      break;
+    case MP_TEXTS:
+      for(int i = 0; i < phTextCount; i++) out[n++] = MI_TEXT0 + i;
+      out[n++] = MI_BACK;
+      break;
+    case MP_RAVE:
+      out[n++] = MI_RAVE_GO; out[n++] = MI_RAVE_STYLE; out[n++] = MI_RAVE_MIC; out[n++] = MI_RAVE_CHEEK; out[n++] = MI_BACK;
+      break;
+    case MP_GAMES:
+      if(maw) { out[n++] = MI_DINO; out[n++] = MI_SLOTS; out[n++] = MI_SPIN; out[n++] = MI_DEATH; }
+      out[n++] = MI_EGG; out[n++] = MI_BACK;
+      break;
+    case MP_FEATURES:
+      out[n++] = MI_F_BOOP; out[n++] = MI_F_COUNT; out[n++] = MI_F_LIGHT; out[n++] = MI_F_TILT; out[n++] = MI_F_TALK;
+      out[n++] = MI_F_BOB; out[n++] = MI_F_CHEEKS; out[n++] = MI_F_BLUSH; out[n++] = MI_F_SLEEP;
+      out[n++] = MI_F_AUTOBRI; out[n++] = MI_F_TRANS; out[n++] = MI_BACK;
+      break;
+  }
+  return n;
+}
+
+static const char *onOff(bool b) { return b ? "ON" : "OFF"; }
+
+static void menuLabel(int id, String &name, String &val) {
+  val = "";
+  if(id >= MI_TEXT0) {
+    PhText &t = phTexts[id - MI_TEXT0];
+    name = t.from + ": " + t.body;
+    return;
+  }
+  switch(id) {
+    case MI_TEXTS: name = "Texts"; val = phoneLinked() ? String(phTextCount) : String("no phone"); break;
+    case MI_RAVE: name = "Rave mode"; val = raveActive ? "ON >" : ">"; break;
+    case MI_GAMES: name = "Games & eggs"; val = ">"; break;
+    case MI_FEATURES: name = "Features"; val = ">"; break;
+    case MI_BRIGHT: name = "Brightness"; val = String(cfg.bVisor); break;
+    case MI_DISPLAYS: name = "Panels"; val = onOff(displayOn); break;
+    case MI_EXIT: name = "Exit"; break;
+    case MI_BACK: name = "< Back"; break;
+    case MI_RAVE_GO: name = "Rave"; val = raveActive ? "STOP" : "START"; break;
+    case MI_RAVE_STYLE: name = "Style"; val = raveMode ? "SPECTRUM" : "VU BAR"; break;
+    case MI_RAVE_MIC: name = "Use mic"; val = onOff(raveUseMic); break;
+    case MI_RAVE_CHEEK: name = "Cheek meter"; val = onOff(cfg.stripRaveEna); break;
+    case MI_DINO: name = "Dino game"; val = "PLAY"; break;
+    case MI_SLOTS: name = "Slot machine"; val = "PLAY"; break;
+    case MI_SPIN: name = "Boop to spin"; val = onOff(slotTable || slotTableReq == 1); break;
+    case MI_DEATH: name = "Low battery"; val = "FAKE IT"; break;
+    case MI_EGG: name = String(cfg.eggPresses) + " taps"; val = cfg.eggAction == "dino" ? "DINO" : cfg.eggAction == "slots" ? "SLOTS" : "OFF"; break;
+    case MI_F_BOOP: name = "Boop"; val = onOff(cfg.boopEna); break;
+    case MI_F_COUNT: name = "Boop counter"; val = onOff(cfg.boopCountEna); break;
+    case MI_F_LIGHT: name = "Boop light"; val = onOff(cfg.boopLightEna); break;
+    case MI_F_TILT: name = "Tilt faces"; val = onOff(cfg.tiltEna); break;
+    case MI_F_TALK: name = "Talk mouth"; val = onOff(cfg.speechEna); break;
+    case MI_F_BOB: name = "Mouth bob"; val = onOff(cfg.bobEna); break;
+    case MI_F_CHEEKS: name = "Cheek lights"; val = onOff(cfg.stripEna); break;
+    case MI_F_BLUSH: name = "Blush"; val = onOff(cfg.stripBlushEna); break;
+    case MI_F_SLEEP: name = "Sleep"; val = onOff(cfg.sleepEna); break;
+    case MI_F_AUTOBRI: name = "Auto bright"; val = onOff(cfg.autoBriEna); break;
+    case MI_F_TRANS: name = "Transitions"; val = onOff(cfg.transEna); break;
+  }
+}
+
+static void menuGo(uint8_t page) {
+  menuPage = page;
+  menuCur = 0; menuTop = 0;
+}
+
+void menuOpenNow() {
+  menuOpen = true;
+  menuGo(MP_MAIN);
+  menuTouched = millis();
+  menuHintUntil = millis() + 3000;
+  menuNote = "";
+  logPrint(F("[I] Menu: open"));
+}
+
+void menuClose() {
+  if(!menuOpen) return;
+  menuOpen = false;                         //menuBtnDown stays: the press that closed it is still the menu's
+  if(menuDirty) { menuDirty = false; cfg.save(); }
+  logPrint(F("[I] Menu: closed"));
+}
+
+static void menuSay(const String &s) { menuNote = s; menuNoteUntil = millis() + 1500; }
+
+static void menuToggle(bool &b) { b = !b; menuDirty = true; }
+
+static void menuPick() {
+  int items[24]; int n = menuItems(menuPage, items);
+  if(menuPage == MP_BRIGHT) {                 //done editing: back on the Brightness line
+    menuGo(MP_MAIN);
+    int m[24]; int k = menuItems(MP_MAIN, m);
+    for(int i = 0; i < k; i++) if(m[i] == MI_BRIGHT) menuCur = i;
+    return;
+  }
+  if(!n) return;
+  int id = items[constrain(menuCur, 0, n - 1)];
+  if(id >= MI_TEXT0) { int i = id - MI_TEXT0; menuClose(); phoneOpenText(i); return; }
+  switch(id) {
+    case MI_TEXTS:
+      if(!phoneLinked() && !phTextCount) { menuSay("NO PHONE"); break; }
+      if(!phTextCount) { menuSay("NO TEXTS"); break; }
+      if(phTextCount == 1) { menuClose(); phoneOpenText(0); break; }
+      menuGo(MP_TEXTS); break;
+    case MI_RAVE: menuGo(MP_RAVE); break;
+    case MI_GAMES: menuGo(MP_GAMES); break;
+    case MI_FEATURES: menuGo(MP_FEATURES); break;
+    case MI_BRIGHT: menuPage = MP_BRIGHT; break;
+    case MI_DISPLAYS: displayOn = !displayOn; displayDirty = true; break;
+    case MI_EXIT: menuClose(); break;
+    case MI_BACK: { uint8_t from = menuPage; menuGo(MP_MAIN);
+      int m[24]; int k = menuItems(MP_MAIN, m);               //land back on the item you came in by
+      int want = from == MP_TEXTS ? MI_TEXTS : from == MP_RAVE ? MI_RAVE : from == MP_GAMES ? MI_GAMES : MI_FEATURES;
+      for(int i = 0; i < k; i++) if(m[i] == want) menuCur = i;
+      break; }
+    case MI_RAVE_GO: if(raveActive) raveStopReq = true; else raveStartReq = true; menuSay(raveActive ? "STOPPING" : "STARTING"); break;
+    case MI_RAVE_STYLE: raveModeReq = raveMode ? 0 : 1; break;
+    case MI_RAVE_MIC: raveMicReq = raveUseMic ? 0 : 1; break;
+    case MI_RAVE_CHEEK: menuToggle(cfg.stripRaveEna); break;
+    case MI_DINO: menuClose(); dinoStartReq = true; logPrint(F("[I] Menu: dino")); break;
+    case MI_SLOTS: menuClose(); slotStartReq = true; logPrint(F("[I] Menu: slot machine")); break;
+    case MI_SPIN: slotTableReq = (slotTable || slotTableReq == 1) ? 0 : 1; break;
+    case MI_DEATH: menuClose(); deathStartReq = true; logPrint(F("[I] Menu: low battery (not really)")); break;
+    case MI_EGG:
+      cfg.eggAction = cfg.eggAction == "slots" ? "dino" : cfg.eggAction == "dino" ? "none" : "slots";
+      menuDirty = true; break;
+    case MI_F_BOOP: menuToggle(cfg.boopEna); break;
+    case MI_F_COUNT: menuToggle(cfg.boopCountEna); break;
+    case MI_F_LIGHT: menuToggle(cfg.boopLightEna); break;
+    case MI_F_TILT: menuToggle(cfg.tiltEna); break;
+    case MI_F_TALK: menuToggle(cfg.speechEna); break;
+    case MI_F_BOB: menuToggle(cfg.bobEna); break;
+    case MI_F_CHEEKS: menuToggle(cfg.stripEna); break;
+    case MI_F_BLUSH: menuToggle(cfg.stripBlushEna); break;
+    case MI_F_SLEEP: menuToggle(cfg.sleepEna); break;
+    case MI_F_AUTOBRI: menuToggle(cfg.autoBriEna); autoBriMeasureReq = true; break;
+    case MI_F_TRANS: menuToggle(cfg.transEna); break;
+  }
+}
+
+static void menuNext() {
+  if(menuPage == MP_BRIGHT) {                 //editing the number: a press is one step up, round again after 15
+    cfg.bVisor = (cfg.bVisor + 1) % 16;
+    brightnessDirty = true; menuDirty = true;
+    return;
+  }
+  int items[24]; int n = menuItems(menuPage, items);
+  if(n) menuCur = (menuCur + 1) % n;
+}
+
+//The button while the menu is open. Returns true if it used the press.
+bool menuButtonStep(bool pressed, bool released) {
+  if(!menuOpen && !menuBtnDown) return false;
+  if(pressed) { menuBtnDown = true; menuBtnHoldDone = false; menuBtnAt = millis(); menuTouched = millis(); }
+  if(menuBtnDown && !menuBtnHoldDone && millis() - menuBtnAt >= MENU_HOLD_MS) {
+    menuBtnHoldDone = true; menuTouched = millis();
+    if(menuOpen) menuPick();
+  }
+  if(released && menuBtnDown) {
+    menuBtnDown = false; menuTouched = millis();
+    if(!menuBtnHoldDone && menuOpen) menuNext();
+  }
+  return true;
+}
+
+void menuStep() {
+  if(menuOpen && millis() - menuTouched > MENU_IDLE_MS) menuClose();
+}
+
+//One row: the selected one is drawn white with the words cut out of it
+static void menuRow(uint8_t *buf, int y, const String &name, const String &val, bool sel) {
+  static uint8_t tmp[1024];
+  memset(tmp, 0, sizeof(tmp));
+  int vw = val.length() ? screenTextWidth(val, 1) + 4 : 0;
+  String nm = name;
+  if(screenTextWidth(nm, 1) > 122 - vw) {      //too long: cut it at a whole letter and say so
+    while(nm.length() > 1 && screenTextWidth(nm + "...", 1) > 122 - vw) nm.remove(nm.length() - 1);
+    nm.trim();
+    nm += "...";
+  }
+  screenDrawText(tmp, nm, 3, y + 2, 1);
+  if(val.length()) screenDrawText(tmp, val, 125 - screenTextWidth(val, 1), y + 2, 1);
+  if(sel) {
+    for(int yy = y; yy < y + 12 && yy < 64; yy++) for(int x = 0; x < 128; x++) healthPx(buf, x, yy, true);
+    for(int i = 0; i < 1024; i++) buf[i] ^= tmp[i];
+  } else {
+    for(int i = 0; i < 1024; i++) buf[i] |= tmp[i];
+  }
+}
+
+void menuDraw(uint8_t *buf) {
+  memset(buf, 0, 1024);
+  if(menuPage == MP_BRIGHT) {
+    screenDrawText(buf, "BRIGHTNESS", 1, 4, 1);
+    String r = "of 15";
+    screenDrawText(buf, r, 127 - screenTextWidth(r, 1), 4, 1);
+    String v = String(cfg.bVisor);
+    screenDrawText(buf, v, (128 - screenTextWidth(v, 3)) / 2, 20, 3);
+    for(int i = 0; i <= 15; i++) {             //a little bar of where it is
+      int x = 4 + i * 8;
+      for(int yy = 46; yy < 50; yy++) for(int c = 0; c < 6; c++) healthPx(buf, x + c, yy, i <= cfg.bVisor);
+      if(i > cfg.bVisor) { healthPx(buf, x, 46, true); healthPx(buf, x + 5, 46, true); healthPx(buf, x, 49, true); healthPx(buf, x + 5, 49, true); }
+    }
+    String h = "press: up   hold: done";
+    screenDrawText(buf, h, (128 - screenTextWidth(h, 1)) / 2, 55, 1);
+    return;
+  }
+  int items[24]; int n = menuItems(menuPage, items);
+  if(menuCur >= n) menuCur = max(0, n - 1);
+  if(menuCur < menuTop) menuTop = menuCur;
+  if(menuCur >= menuTop + MENU_ROWS) menuTop = menuCur - MENU_ROWS + 1;
+  //the yellow strip: where you are, or how to work it for the first few seconds
+  String title = menuPage == MP_TEXTS ? "TEXTS" : menuPage == MP_RAVE ? "RAVE MODE" : menuPage == MP_GAMES ? "GAMES & EGGS" :
+                 menuPage == MP_FEATURES ? "FEATURES" : "MENU";
+  if(millis() < menuHintUntil) title = "press:next  hold:pick";
+  else if(menuNote.length() && millis() < menuNoteUntil) title = title + "  " + menuNote;
+  screenDrawText(buf, title, 1, 4, 1);
+  if(millis() >= menuHintUntil) {
+    String pos = String(menuCur + 1) + "/" + String(n);
+    screenDrawText(buf, pos, 127 - screenTextWidth(pos, 1), 4, 1);
+  }
+  for(int r = 0; r < MENU_ROWS && menuTop + r < n; r++) {
+    String name, val;
+    menuLabel(items[menuTop + r], name, val);
+    menuRow(buf, 16 + r * 12, name, val, menuTop + r == menuCur);
+  }
+  if(menuTop > 0) healthPx(buf, 127, 17, true);                 //a dot when there is more above
+  if(menuTop + MENU_ROWS < n) healthPx(buf, 127, 62, true);     //and below
+}
+
 void screenPush();
 
 void screenTick() {
-  if(slotActive) return;                   //the slot machine draws the screen itself while it spins
+  if(slotActive && !menuOpen) return;      //the slot machine draws the screen itself while it spins
   if(screenReloadReq) {                    //a new layout was just saved from the designer
     screenReloadReq = false;
     screenLoadLayout();
@@ -5664,6 +5980,24 @@ void screenTick() {
     }
   }
   if(!cfg.oledEna || !oledInitDone) return;
+  //The menu, unless a call is ringing or the phone has been opened: those go over it
+  if(menuOpen && !phCallRinging && !phoneOwned) {
+    if(millis() - lastScreenDraw < 150) return;
+    lastScreenDraw = millis();
+    menuDraw(screenBuf);
+    if(!menuWas) screenPrevValid = false;
+    menuWas = true;
+    screenPush();
+    return;
+  }
+  if(menuWas) {                            //it just closed: the normal screen comes back whole
+    menuWas = false;
+    screenPrevValid = false;
+    raveScreenDrawn = false;
+    lastScreenDraw = 0;
+    if(!screenHasLayout()) oledFlipReq = true;
+    if(slotActive) return;
+  }
   if(phoneUi != PU_NONE) {                 //a call, a text, a pairing code: over everything else
     if(millis() - lastScreenDraw < 150) return;
     lastScreenDraw = millis();
@@ -6371,22 +6705,37 @@ void loop() {
   //--------------------------------//Single button: each of short press, double press and hold does
   //whatever Settings says. Defaults are what the button always did: short = next face, hold = displays.
   hwBtn.loop();
-  if(phoneButtonStep(hwBtn.isPressed(), hwBtn.isReleased())) {   //a call or a text has the button
+  menuStep();
+  if(phoneButtonStep(hwBtn.isPressed(), hwBtn.isReleased())) {   //an opened call or reply has the button
+    btnHeld = false;
+    btnWaitingSingle = false;
+    menuBtnDown = false;                   //a text opened from the menu: its release is the phone's to ignore
+  } else if(menuButtonStep(hwBtn.isPressed(), hwBtn.isReleased())) {   //so does the menu, while it is open
     btnHeld = false;
     btnWaitingSingle = false;
   } else {
   if(hwBtn.isPressed()) {
+    //Pressed again within BTN_TAPHOLD_GAP of letting go: if this one is held, it is the menu gesture
+    btnTapHold = btnLastRelease && millis() - btnLastRelease <= BTN_TAPHOLD_GAP;
+    btnTapRel = btnLastRelease;
     btnPressTime = millis();
     btnHeld = true;
     btnLongDone = false;
   }
-  if(btnHeld && !btnLongDone && millis()-btnPressTime >= (unsigned long)max(200, cfg.btnHoldMs)) {
+  if(btnHeld && !btnLongDone && btnTapHold && millis() - btnPressTime >= BTN_TAPHOLD_MS) {
+    btnLongDone = true;                    //tap, then hold: the menu, or the text/call on screen
+    btnWaitingSingle = false;              //the tap was only the first half of the gesture
+    btnTapUndo();
+    menuGesture();
+  }
+  if(btnHeld && !btnLongDone && !btnTapHold && millis()-btnPressTime >= (unsigned long)max(200, cfg.btnHoldMs)) {
     btnLongDone = true;                    //fires while still held down, so it feels immediate
     btnWaitingSingle = false;              //a hold is not the first half of a double press
     doButtonAction(cfg.btnHold, cfg.btnHoldFace, cfg.btnHoldPhrase);
   }
   if(hwBtn.isReleased()) {
     btnHeld = false;
+    btnLastRelease = btnLongDone ? 0 : millis();   //a hold is never the tap of a tap-then-hold
     if(!btnLongDone) {
       //A burst of quick presses is the easter egg. It is counted here rather than made to wait,
       //so every press still does its normal job the instant you let go - the button stays as
@@ -6407,6 +6756,7 @@ void loop() {
       }
       if(eggFired) {
       } else if(cfg.btnDouble == "none") {
+        btnTapNote();
         doButtonAction(cfg.btnShort, cfg.btnShortFace, cfg.btnShortPhrase); //nothing to wait for
       } else if(btnWaitingSingle && millis() - btnFirstRelease <= BTN_DOUBLE_MS) {
         btnWaitingSingle = false;          //second press inside the window
@@ -6420,6 +6770,7 @@ void loop() {
   //The single press only fires once the double-press window has passed without a second press
   if(btnWaitingSingle && millis() - btnFirstRelease > BTN_DOUBLE_MS) {
     btnWaitingSingle = false;
+    btnTapNote();
     doButtonAction(cfg.btnShort, cfg.btnShortFace, cfg.btnShortPhrase);
   }
   }
