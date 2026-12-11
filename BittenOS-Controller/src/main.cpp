@@ -5698,8 +5698,7 @@ enum { MP_MAIN, MP_TEXTS, MP_RAVE, MP_GAMES, MP_FEATURES, MP_BRIGHT };
 enum { MI_TEXTS, MI_RAVE, MI_GAMES, MI_FEATURES, MI_BRIGHT, MI_DISPLAYS, MI_EXIT,
        MI_RAVE_GO, MI_RAVE_STYLE, MI_RAVE_MIC, MI_RAVE_CHEEK,
        MI_DINO, MI_SLOTS, MI_SPIN, MI_DEATH, MI_EGG,
-       MI_F_BOOP, MI_F_COUNT, MI_F_LIGHT, MI_F_TILT, MI_F_TALK, MI_F_BOB, MI_F_CHEEKS, MI_F_BLUSH,
-       MI_F_SLEEP, MI_F_AUTOBRI, MI_F_TRANS,
+       MI_F_BOOP, MI_F_COUNT, MI_F_RESET, MI_F_TILT, MI_F_TALK, MI_F_CHEEKS, MI_F_BLUSH,
        MI_BACK, MI_TEXT0 };                 //MI_TEXT0 + n: the nth text
 #define MENU_IDLE_MS 20000
 #define MENU_HOLD_MS 600
@@ -5711,6 +5710,8 @@ bool menuDirty = false, menuWas = false;
 bool menuBtnDown = false, menuBtnHoldDone = false;
 uint32_t menuBtnAt = 0;
 String menuNote; uint32_t menuNoteUntil = 0;   //a word in the header after picking something
+int menuArm = -1; uint32_t menuArmAt = 0;      //an item waiting for its second hold (Reset boops)
+static bool menuArmed(int id) { return menuArm == id && millis() - menuArmAt < 3000; }
 
 static int menuItems(uint8_t page, int *out) {
   int n = 0;
@@ -5734,9 +5735,9 @@ static int menuItems(uint8_t page, int *out) {
       out[n++] = MI_EGG; out[n++] = MI_BACK;
       break;
     case MP_FEATURES:
-      out[n++] = MI_F_BOOP; out[n++] = MI_F_COUNT; out[n++] = MI_F_LIGHT; out[n++] = MI_F_TILT; out[n++] = MI_F_TALK;
-      out[n++] = MI_F_BOB; out[n++] = MI_F_CHEEKS; out[n++] = MI_F_BLUSH; out[n++] = MI_F_SLEEP;
-      out[n++] = MI_F_AUTOBRI; out[n++] = MI_F_TRANS; out[n++] = MI_BACK;
+      //only what gets switched mid-wear; the set-and-forget ones (mouth bob, sleep, transitions...) stay on the web page
+      out[n++] = MI_F_BOOP; out[n++] = MI_F_COUNT; out[n++] = MI_F_RESET; out[n++] = MI_F_TILT; out[n++] = MI_F_TALK;
+      out[n++] = MI_F_CHEEKS; out[n++] = MI_F_BLUSH; out[n++] = MI_BACK;
       break;
   }
   return n;
@@ -5771,15 +5772,11 @@ static void menuLabel(int id, String &name, String &val) {
     case MI_EGG: name = String(cfg.eggPresses) + " taps"; val = cfg.eggAction == "dino" ? "DINO" : cfg.eggAction == "slots" ? "SLOTS" : "OFF"; break;
     case MI_F_BOOP: name = "Boop"; val = onOff(cfg.boopEna); break;
     case MI_F_COUNT: name = "Boop counter"; val = onOff(cfg.boopCountEna); break;
-    case MI_F_LIGHT: name = "Boop light"; val = onOff(cfg.boopLightEna); break;
+    case MI_F_RESET: name = "Reset boops"; val = menuArmed(MI_F_RESET) ? "HOLD AGAIN" : String(cfg.boopCount); break;
     case MI_F_TILT: name = "Tilt faces"; val = onOff(cfg.tiltEna); break;
     case MI_F_TALK: name = "Talk mouth"; val = onOff(cfg.speechEna); break;
-    case MI_F_BOB: name = "Mouth bob"; val = onOff(cfg.bobEna); break;
     case MI_F_CHEEKS: name = "Cheek lights"; val = onOff(cfg.stripEna); break;
     case MI_F_BLUSH: name = "Blush"; val = onOff(cfg.stripBlushEna); break;
-    case MI_F_SLEEP: name = "Sleep"; val = onOff(cfg.sleepEna); break;
-    case MI_F_AUTOBRI: name = "Auto bright"; val = onOff(cfg.autoBriEna); break;
-    case MI_F_TRANS: name = "Transitions"; val = onOff(cfg.transEna); break;
   }
 }
 
@@ -5793,7 +5790,7 @@ void menuOpenNow() {
   menuGo(MP_MAIN);
   menuTouched = millis();
   menuHintUntil = millis() + 3000;
-  menuNote = "";
+  menuNote = ""; menuArm = -1;
   logPrint(F("[I] Menu: open"));
 }
 
@@ -5849,19 +5846,19 @@ static void menuPick() {
       menuDirty = true; break;
     case MI_F_BOOP: menuToggle(cfg.boopEna); break;
     case MI_F_COUNT: menuToggle(cfg.boopCountEna); break;
-    case MI_F_LIGHT: menuToggle(cfg.boopLightEna); break;
+    case MI_F_RESET:                            //two holds in a row, so a stray one can't wipe the count
+      if(!menuArmed(MI_F_RESET)) { menuArm = MI_F_RESET; menuArmAt = millis(); break; }
+      menuArm = -1; cfg.boopCount = 0; boopCountDirty = false; menuDirty = true; menuSay("RESET");
+      logPrint(F("[I] Menu: boop counter reset")); break;
     case MI_F_TILT: menuToggle(cfg.tiltEna); break;
     case MI_F_TALK: menuToggle(cfg.speechEna); break;
-    case MI_F_BOB: menuToggle(cfg.bobEna); break;
     case MI_F_CHEEKS: menuToggle(cfg.stripEna); break;
     case MI_F_BLUSH: menuToggle(cfg.stripBlushEna); break;
-    case MI_F_SLEEP: menuToggle(cfg.sleepEna); break;
-    case MI_F_AUTOBRI: menuToggle(cfg.autoBriEna); autoBriMeasureReq = true; break;
-    case MI_F_TRANS: menuToggle(cfg.transEna); break;
   }
 }
 
 static void menuNext() {
+  menuArm = -1;                               //moving off it cancels a half-done reset
   if(menuPage == MP_BRIGHT) {                 //editing the number: a press is one step up, round again after 15
     cfg.bVisor = (cfg.bVisor + 1) % 16;
     brightnessDirty = true; menuDirty = true;
