@@ -377,6 +377,30 @@ mostly up. NOT under the fur.** That rules the fur objection out and makes it a 
 **Removed deliberately:** sleep easing (dim down before sleep, climb back on wake). It read as the
 mask dying rather than dozing off, so it came out on 2026-09-17. Deep sleep stayed.
 
+## Googly eyes and a face fan - researched, nothing built (2026-12-12)
+
+Write-up with a simulation on the real 16x8 eyes: https://claude.ai/artifact/D6MYptFf1vuBPPMoMxMdrG
+(sim script: scratchpad googly_sim.py, not in the repo).
+
+- [ ] **Googly eyes** from the BMI270 already fitted. The pupil is a loose disc in an oval rim:
+      it feels minus the accelerometer reading, with drag and an elastic bounce, and each eye gets
+      slightly different numbers so they drift apart. Needs: read the IMU at 100 Hz instead of every
+      100 ms (the chip already samples accel at 100 Hz and gyro at 200 Hz, gyro enabled, unread),
+      split the reading into steady (gravity, ~60 px/s^2 per g) and jolt (~900 px/s^2 per g: a
+      head shake is fast but tiny, real physics moves the pupil 1/7 pixel), draw the four eye panels
+      only (inverse of rave), take the axes from the saved Idle/Left tilt poses, switch in menu
+      Games & eggs + web + button action. Two looks: rim + pupil, or pupil only inside the current
+      face. imuFails >= 10 would then be 0.1 s, so retune it.
+- [ ] **Gyro extras:** nod = happy, shake = annoyed; head-bang thump in rave; eyes lead a head turn;
+      spin flings googly pupils outward. Step counter / walking detection are on-chip too.
+- [ ] **Light-reactive:** a flash makes the face squint; in the dark googly pupils dilate.
+- [ ] **Face fan** (user wants air on their face for sweat): Noctua NF-A4x10 5V (0.05 A; PWM version
+      0.07 A), low in the snout aimed at cheeks/mouth, outside-air holes behind it, on the existing
+      fan's 5 V supply. Biggest risk is wind noise on the SPH0645 mic, then vibration on the BMI270
+      (use Noctua's rubber mounts, not the sensor's piece). Speed control optional: GPIO 11 through a
+      2N7000/AO3400 to the blue wire (fan pulls it to 5 V), 25 kHz LEDC, Off/Low/Med/High in menu
+      Features. Would pair with an SHT40/45 humidity sensor (I2C 0x44) to speed up when sweating.
+
 ## Funnies — for the heck of it
 
 **The rule these are judged by:** a joke needs an audience, and the audience only ever sees the
@@ -418,7 +442,8 @@ it was suggested and rejected on exactly that ground. Anything meant to be funny
 rather than planned. Kept only so the reasoning is not lost if that ever changes.
 
 The fan is gone for good (decided 2026-09-22): it runs from its own supply, the PWM wire is not
-going back on, and the fan curve idea went with it. GPIO 13 is free.
+going back on, and the fan curve idea went with it. GPIO 13 is NOT free any more: it became the
+panels' CS line in the rewire. GPIO 11 (J1 pin 17) is the spare.
 
 - [ ] **Remote** — decided against the stock BLE remote project for now. Two routes: a bought
       BLE camera-shutter clicker (cheap, two buttons, must be Bluetooth 4.0/BLE since the S3 has no
