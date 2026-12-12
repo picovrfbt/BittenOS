@@ -401,6 +401,31 @@ Write-up with a simulation on the real 16x8 eyes: https://claude.ai/artifact/D6M
       2N7000/AO3400 to the blue wire (fan pulls it to 5 V), 25 kHz LEDC, Off/Low/Med/High in menu
       Features. Would pair with an SHT40/45 humidity sensor (I2C 0x44) to speed up when sweating.
 
+## HUB75 colour face as an alternate face - researched, nothing bought (2026-12-12)
+
+**Want:** RGB HUB75 panels as a second face the user can swap to, reusing the cable that already
+comes off the board (CLK GPIO 12, CS 13, DIN 14, 5 V, GND), with a fully custom holder because no
+bracket for them exists.
+
+- **Direct drive is out:** HUB75 needs 13 signal wires (R1 G1 B1 R2 G2 B2, A-D/E, CLK, LAT, OE)
+  against the 3 data wires there are, and the board's 5 V rail cannot feed them.
+- **Plan: a display brain on the panel.** An Adafruit Matrix Portal S3 (ESP32-S3) plugs straight
+  onto the panel's HUB75 socket and runs ESP32-HUB75-MatrixPanel-DMA. The main board stays the brain
+  and streams finished frames down the existing CLK/CS/DIN cable (SPI, the Portal as receiver), so
+  the swap is unplugging the MAX7219 chain and plugging the Portal in. A firmware setting picks
+  MAX7219 or HUB75 output. ESP-NOW (no data wire at all) is the fallback.
+- **Panels:** the usual protogen layout is 2 x 64x32, one a side (P2.5 = 160 x 80 mm, P3 = 192 x 96
+  mm); size is picked from the visor measurements.
+- **Power is the real cost:** panels need their own 5 V supply (several amps possible at full
+  white; protogen faces at low brightness are far less). Thick leads, separate from the board's 5 V.
+- **Faces:** new RGB faces on a 128 x 32 grid. The current faces can be upscaled as a stopgap.
+- **Holder:** modelled in code and sent as STL + preview pictures. Needs from the user: the head
+  base's name or STL if it is a printed kit, visor inner measurements (width, height, depth of
+  the curve), a cardboard/contour-gauge tracing of the inner curve photographed flat beside a ruler,
+  photos of the current bracket and its mount points, and their printer's bed size. A phone
+  photogrammetry scan (RealityScan, KIRI Engine; no LiDAR needed) helps for the shape of the head
+  but is not accurate enough on its own, and a glossy visor scans badly.
+
 ## Funnies — for the heck of it
 
 **The rule these are judged by:** a joke needs an audience, and the audience only ever sees the
