@@ -1,5 +1,5 @@
 {
   "code": 1,
   "name": "1.0",
-  "notes": "First release."
+  "notes": "First release. Two apps: BittenOS (the mask's phone) and BittenOS Link (your personal phone: phone alerts and mask controls over Bluetooth). Carries mask firmware 1.2: inside-screen menu, phone alerts, health check, rave tuning, half face on the inside screen."
 }
