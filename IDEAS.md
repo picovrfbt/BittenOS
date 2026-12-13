@@ -425,6 +425,14 @@ bracket for them exists.
   photos of the current bracket and its mount points, and their printer's bed size. A phone
   photogrammetry scan (RealityScan, KIRI Engine; no LiDAR needed) helps for the shape of the head
   but is not accurate enough on its own, and a glossy visor scans badly.
+- **From the user's photos (2026-12-13):** each side is a FLAT printed black plate (eye 2 modules,
+  cheek strip, maw 4 modules, nose module on the angled front piece), ending at the round ear ring.
+  Scaled off the 32 mm modules, the usable flat area is roughly 160-170 mm long x ~110 mm tall a
+  side, so one 64x32 P2.5 (160 x 80 mm) a side is the likely fit; P3 (192 x 96) looks too long, P2
+  (128 x 64) is the safe fallback. The plan is a new plate per side that screws to the panel's M3
+  posts and reuses the old plate's attachment. KIRI scan (user's account) is coarse and includes the
+  floor: shape only. Still needed: how the plate is attached, tape measurements of the plate, the depth
+  from the plate back to the foam/face, and the head's STL source if it is a printed kit.
 
 ## Funnies — for the heck of it
 
