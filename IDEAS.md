@@ -495,3 +495,7 @@ panels' CS line in the rewire. GPIO 11 (J1 pin 17) is the spare.
       for mask updates (1.5 MB), the face maker / screen designer pages, and face previews' first
       download. Mic voice fits too (ADPCM ~8 KB/s, as dictation does). Watch: one radio shared by
       WiFi, BLE and the ESP-NOW remote; the browser web page still needs WiFi.
+- [ ] **Face piece in real CAD (later)** — the 3D-printed face piece is built as a mesh in Python
+      code. Move it to build123d (OpenCascade) so tabs, fillets and chamfers are proper CAD features
+      and there is a STEP file to edit in Fusion 360 or Onshape (handy for the HUB75 version). Hard
+      part: turning the scan-based curved face into a smooth CAD surface. User said "not yet" 2026-12-15.
