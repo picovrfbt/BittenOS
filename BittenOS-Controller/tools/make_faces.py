@@ -200,43 +200,46 @@ SWIRL_EYE = (
 
 # The spiral face animates itself rather than leaning on the mask: a blink drawn into its own
 # frames, so it blinks whatever the Blinks setting is, and a small bob of the maw. Positions in a
-# 44-frame loop at SPIRAL_STEP ms a frame.
-SPIRAL_FRAMES = 44
-SPIRAL_STEP = 90
+# 44-step clock (90 ms a step), whatever the frame rate; the spin runs on its own faster clock.
+SPIRAL_FRAMES = 84              # 84 x 50 ms = 4.2 s: 28 quarter turns, 7 whole turns, no jump
+SPIRAL_STEP = 50
 SPIRAL_BLINK = {31: 1, 32: 2, 33: 3, 34: 2, 35: 1}   # frame -> rows squeezed off top and bottom
 SPIRAL_BOB = set(range(0, 8)) | set(range(22, 30))    # frames where the maw sits a row higher
 
 
-# The swirl spins, the way it does on the mask in the user's video (2026-12-16): a spiral drawn
-# from its curve each frame and turned a step, SPIN_STEPS frames a turn - 11 x 90 ms is about a
-# turn a second, and 44 frames hold exactly four turns so the loop has no jump. The arms sit
-# SPIN_GAP pixels apart: closer than that and the centre of an 8-row eye clogs into a blob.
-# mirror_half() makes the right eye spin the other way, so the two turn as a pair.
-# SWIRL_EYE above is the still swirl it replaced, kept in case it is wanted back.
-SPIN_STEPS = 11
-SPIN_CX, SPIN_CY = 6.5, 3.5    # middle of the swirl as drawn
-SPIN_R = 3.9                    # out to the edge of the 8 rows
-SPIN_GAP = 2.7
+# The swirl spins exactly as it does in the user's reference video (2026-12-16, same 8x8 MAX7219
+# modules): one 8x8 spiral, read dot for dot off the video, turned a quarter turn clockwise every
+# SPIN_HOLD frames. The video was checked frame by frame: each of its four patterns is the one
+# before it rotated by exactly 90 degrees, about 150 ms apart. It sits where the user's own swirl
+# sat (columns 3-10). mirror_half() makes the right eye the mirror image, so the two turn as a
+# pair. SWIRL_EYE above is the still swirl it replaced, kept in case it is wanted back.
+SPIN_EYE = (
+    '.#####..',
+    '#.....#.',
+    '..###..#',
+    '.#...#.#',
+    '#..#.#.#',
+    '#..##..#',
+    '.#....#.',
+    '..####..',
+)
+SPIN_X = 3
+SPIN_HOLD = 3                    # frames per quarter turn: 3 x 50 ms = 150 ms, as in the video
 
 
-def spin_swirl(c, phi):
-    b = SPIN_GAP / (2 * math.pi)
-    tmax = (SPIN_R - 0.2) / b
-    pts = []
-    for k in range(2001):
-        t = tmax * k / 2000
-        r = 0.2 + b * t
-        pts.append((SPIN_CX + r * math.cos(t + phi), SPIN_CY + r * math.sin(t + phi)))
-    # light every LED whose centre is within half a pixel of the curve: an even one-pixel line
-    for y in range(8):
-        for x in range(16):
-            if min((px - x) ** 2 + (py - y) ** 2 for px, py in pts) <= 0.25:
-                c[y][x] = 1
+def spin_frame(q):
+    """SPIN_EYE turned q quarter turns clockwise."""
+    g = [row for row in SPIN_EYE]
+    for _ in range(q % 4):
+        g = [''.join(g[7 - r][c] for r in range(8)) for c in range(8)]
+    return g
 
 
 def eye_spiral(c, ph):           # dizzy: the swirl, spinning, blinking now and then
     i = int(round(ph * SPIRAL_FRAMES))
-    spin_swirl(c, -2 * math.pi * (i % SPIN_STEPS) / SPIN_STEPS)
+    paint(c, spin_frame(i // SPIN_HOLD), SPIN_X, 0, ymin=0, ymax=7)
+    # blink and maw bob keep their old timing: positions on the original 44-step clock
+    i = int(ph * 44)
     k = SPIRAL_BLINK.get(i, 0)
     if k:
         # Squeezed toward the middle rows, the way the mask's own blink closes an eye, so it
@@ -264,7 +267,7 @@ SPIRAL_MAW = (
 def mouth_spiral(c, ph):         # dizzy: the squiggle, as drawn, with a small bob
     # Up a row on the bob, like the mask's own mouth bob; the tail's top tip tucks under the edge
     # of the panel for those frames rather than the shape being redrawn.
-    lift = 1 if int(round(ph * SPIRAL_FRAMES)) in SPIRAL_BOB else 0
+    lift = 1 if int(ph * 44) in SPIRAL_BOB else 0
     paint(c, SPIRAL_MAW, 0, 16 - lift, ymin=16, ymax=23)
 
 
