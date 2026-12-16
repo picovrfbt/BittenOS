@@ -207,9 +207,37 @@ SPIRAL_BLINK = {31: 1, 32: 2, 33: 3, 34: 2, 35: 1}   # frame -> rows squeezed of
 SPIRAL_BOB = set(range(0, 8)) | set(range(22, 30))    # frames where the maw sits a row higher
 
 
-def eye_spiral(c, ph):           # dizzy: the swirl, as drawn, blinking now and then
-    paint(c, SWIRL_EYE, 0, 0, ymin=0, ymax=7)
-    k = SPIRAL_BLINK.get(int(round(ph * SPIRAL_FRAMES)), 0)
+# The swirl spins, the way it does on the mask in the user's video (2026-12-16): a spiral drawn
+# from its curve each frame and turned a step, SPIN_STEPS frames a turn - 11 x 90 ms is about a
+# turn a second, and 44 frames hold exactly four turns so the loop has no jump. The arms sit
+# SPIN_GAP pixels apart: closer than that and the centre of an 8-row eye clogs into a blob.
+# mirror_half() makes the right eye spin the other way, so the two turn as a pair.
+# SWIRL_EYE above is the still swirl it replaced, kept in case it is wanted back.
+SPIN_STEPS = 11
+SPIN_CX, SPIN_CY = 6.5, 3.5    # middle of the swirl as drawn
+SPIN_R = 3.9                    # out to the edge of the 8 rows
+SPIN_GAP = 2.7
+
+
+def spin_swirl(c, phi):
+    b = SPIN_GAP / (2 * math.pi)
+    tmax = (SPIN_R - 0.2) / b
+    pts = []
+    for k in range(2001):
+        t = tmax * k / 2000
+        r = 0.2 + b * t
+        pts.append((SPIN_CX + r * math.cos(t + phi), SPIN_CY + r * math.sin(t + phi)))
+    # light every LED whose centre is within half a pixel of the curve: an even one-pixel line
+    for y in range(8):
+        for x in range(16):
+            if min((px - x) ** 2 + (py - y) ** 2 for px, py in pts) <= 0.25:
+                c[y][x] = 1
+
+
+def eye_spiral(c, ph):           # dizzy: the swirl, spinning, blinking now and then
+    i = int(round(ph * SPIRAL_FRAMES))
+    spin_swirl(c, -2 * math.pi * (i % SPIN_STEPS) / SPIN_STEPS)
+    k = SPIRAL_BLINK.get(i, 0)
     if k:
         # Squeezed toward the middle rows, the way the mask's own blink closes an eye, so it
         # reads the same as every other face's blink.
